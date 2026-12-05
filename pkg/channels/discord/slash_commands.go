@@ -320,6 +320,108 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 			},
 		},
 		{Name: "reflect", Description: "Đúc kết ngay những gì FXZ harness học được về bạn gần đây"},
+		{Name: "np-set-pin", Description: "Đặt hoặc đổi mã PIN Root 6 số qua popup ẩn để bảo vệ quyền VPS"},
+		{Name: "np-unlock", Description: "Mở khóa quyền Root NodePilot (phiên 30 ngày) qua popup ẩn"},
+		{Name: "np-lock", Description: "Khóa ngay phiên Root NodePilot đang mở"},
+		{Name: "np-status", Description: "Xem tổng quan NodePilot, systemd, Docker containers, images & tunnel URLs"},
+		{Name: "np-metrics", Description: "Xem lịch sử CPU/RAM/Disk do NodePilot thu thập"},
+		{Name: "np-audit", Description: "Xem nhật ký audit NodePilot và lịch sử sự cố / boot VPS"},
+		{
+			Name:        "np-logs",
+			Description: "Xem log gần nhất của một service systemd hoặc Docker container",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "target", Description: "Tên service hoặc container (vd: wavelink-backend, memostack-api, hscc-api)", Required: true},
+				{Type: discordgo.ApplicationCommandOptionInteger, Name: "lines", Description: "Số dòng log (10-100)", Required: false},
+			},
+		},
+		{
+			Name:        "vps-start",
+			Description: "Khởi động một stack hoặc toàn bộ dịch vụ VPS sau mất điện (cần mở PIN Root)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "stack", Description: "memostack, wavelink, nodepilot, tunnels hoặc all", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "pin", Description: "PIN 6 số (bỏ trống nếu đã mở phiên 30 ngày)", Required: false},
+			},
+		},
+		{
+			Name:        "vps-restart",
+			Description: "Khởi động lại một stack hoặc service cụ thể trên VPS (cần mở PIN Root)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "target", Description: "memostack, wavelink, nodepilot, tunnels hoặc tên service/container", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "pin", Description: "PIN 6 số (bỏ trống nếu đã mở phiên 30 ngày)", Required: false},
+			},
+		},
+		{Name: "vps-boot-history", Description: "Xem lịch sử khởi động lại VPS, lỗi phát hiện & link tunnel các lần boot"},
+		{Name: "quota", Description: "Kiểm tra % quota còn lại của 9Router (Antigravity, gemini-4-hydrogen...)"},
+		{Name: "yt-connect", Description: "Kết nối tài khoản YouTube cá nhân qua OAuth 2.0 (popup ẩn, 0 chạm code)"},
+		{Name: "yt-my-playlists", Description: "Liệt kê playlist cá nhân (công khai & riêng tư) từ tài khoản YouTube đã nối"},
+		{
+			Name:        "yt-watch",
+			Description: "Theo dõi một playlist YouTube để tự động import video mới vào WaveLink",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "playlist", Description: "Link playlist YouTube hoặc Playlist ID (PL...)", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "title", Description: "Tên gợi nhớ cho playlist", Required: false},
+			},
+		},
+		{
+			Name:        "yt-unwatch",
+			Description: "Ngừng theo dõi một playlist YouTube",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "playlist", Description: "Link hoặc ID playlist YouTube", Required: true},
+			},
+		},
+		{Name: "yt-list", Description: "Xem các playlist YouTube đang theo dõi và video mới import vào WaveLink"},
+		{Name: "yt-sync", Description: "Quét và import ngay video mới từ các playlist YouTube đang theo dõi"},
+		{Name: "wl-connect", Description: "Kết nối/cập nhật tài khoản WaveLink (lưu mã hóa trên server)"},
+		{
+			Name:        "wl-import",
+			Description: "Import nhanh 1 video YouTube bất kỳ vào WaveLink Audio App",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "url", Description: "Link video YouTube", Required: true},
+			},
+		},
+		{
+			Name:        "wl-list",
+			Description: "Tìm hoặc liệt kê danh sách audio đang có trên WaveLink",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "search", Description: "Từ khóa tên audio", Required: false},
+			},
+		},
+		{Name: "wl-stats", Description: "Xem thống kê thư viện WaveLink Audio App"},
+		{Name: "memo-connect", Description: "Thêm/cập nhật tài khoản MemoStack qua popup ẩn (hỗ trợ nhiều tài khoản)"},
+		{Name: "memo-accounts", Description: "Xem danh sách các tài khoản MemoStack đã kết nối"},
+		{
+			Name:        "memo-search",
+			Description: "Tìm kiếm ghi chú trong MemoStack (dữ liệu nhạy cảm tự động ẩn)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "query", Description: "Từ khóa hoặc nội dung cần tìm", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+			},
+		},
+		{
+			Name:        "memo-list",
+			Description: "Liệt kê các ghi chú gần đây trên MemoStack",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "tag", Description: "Lọc theo tag", Required: false},
+			},
+		},
+		{
+			Name:        "memo-read",
+			Description: "Đọc chi tiết 1 ghi chú MemoStack (tự che mật khẩu + kèm link web)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "id", Description: "ID ghi chú MemoStack", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+			},
+		},
+		{
+			Name:        "memo-add",
+			Description: "Tạo ghi chú mới trực tiếp vào MemoStack từ Discord",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "title", Description: "Tiêu đề ghi chú", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "content", Description: "Nội dung ghi chú", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+			},
+		},
 		{Name: "clear-chat", Description: "Xóa ngữ cảnh hội thoại hiện tại của FXZ harness về lúc ban đầu"},
 		{Name: "fxz", Description: "Xem danh sách toàn bộ lệnh nhanh và phân quyền theo từng kênh"},
 	}
@@ -345,7 +447,10 @@ func (c *DiscordChannel) registerGuildSlashCommands(appID string) {
 }
 
 func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if ic == nil || ic.Type != discordgo.InteractionApplicationCommand {
+	if ic == nil {
+		return
+	}
+	if ic.Type != discordgo.InteractionApplicationCommand && ic.Type != discordgo.InteractionModalSubmit {
 		return
 	}
 
@@ -375,6 +480,11 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		return
 	}
 
+	if ic.Type == discordgo.InteractionModalSubmit {
+		c.handleModalSubmit(s, ic, user)
+		return
+	}
+
 	data := ic.ApplicationCommandData()
 	cmdName := strings.ToLower(strings.TrimSpace(data.Name))
 
@@ -382,6 +492,10 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		msg := fmt.Sprintf("**[FXZ harness]** Lệnh `/%s` không được phép dùng ở kênh này. Vui lòng chạy tại: %s",
 			cmdName, c.policy.allowedChannelsHint(cmdName))
 		c.respondInteractionText(s, ic, msg, true)
+		return
+	}
+
+	if c.maybeHandleSecretSlashCommand(s, ic, user, cmdName) {
 		return
 	}
 

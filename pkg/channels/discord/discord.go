@@ -568,6 +568,12 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		return
 	}
 
+	if m.GuildID != "" && containsSensitiveSecret(m.Content) {
+		_ = s.ChannelMessageDelete(m.ChannelID, m.ID)
+		_, _ = c.sendChunk(c.ctx, m.ChannelID, "**[FXZ harness]** Thông tin bảo mật của bạn đã được hệ thống ẩn/xóa khỏi kênh chat để bảo vệ tài khoản. Vui lòng dùng lệnh popup ẩn (`/np-unlock`, `/np-set-pin`, `/memo-connect`, `/wl-connect`, `/yt-connect`) để nhập an toàn.", "")
+		return
+	}
+
 	if c.handleVoiceCommand(s, m) {
 		return
 	}
