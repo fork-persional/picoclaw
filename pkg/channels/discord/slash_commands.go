@@ -216,10 +216,10 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 				},
 			},
 		},
-		{Name: "list-watch", Description: "Xem danh sách repo, PR đang theo dõi và lượt review hôm nay"},
+		{Name: "list-watch", Description: "Xem danh sách repo, PR đang theo dõi và lượt thông báo hôm nay"},
 		{
 			Name:        "pr-review",
-			Description: "Review nhanh ngay một Pull Request trên GitHub",
+			Description: "Xem thông tin trạng thái, nhánh & commit của 1 PR (chỉ thông báo, không review code)",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
@@ -237,7 +237,7 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 		},
 		{
 			Name:        "pr-limit",
-			Description: "Đặt giới hạn số lần tự động review mỗi ngày cho 1 PR (mặc định 5)",
+			Description: "Đặt giới hạn số lần thông báo mỗi ngày cho 1 PR (mặc định 5)",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
