@@ -295,6 +295,31 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 				},
 			},
 		},
+		{
+			Name:        "memory",
+			Description: "Xem những thói quen, mục tiêu và ngữ cảnh FXZ harness đã tự học về bạn",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "category",
+					Description: "Lọc theo nhóm (work, study, tech, habit, goal, preference)",
+					Required:    false,
+				},
+			},
+		},
+		{
+			Name:        "forget",
+			Description: "Xóa một mục trí nhớ tự học theo ID nếu bot hiểu sai hoặc lỗi thời",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionInteger,
+					Name:        "id",
+					Description: "Mã số (#ID) mục trí nhớ cần xóa",
+					Required:    true,
+				},
+			},
+		},
+		{Name: "reflect", Description: "Đúc kết ngay những gì FXZ harness học được về bạn gần đây"},
 		{Name: "clear-chat", Description: "Xóa ngữ cảnh hội thoại hiện tại của FXZ harness về lúc ban đầu"},
 		{Name: "fxz", Description: "Xem danh sách toàn bộ lệnh nhanh và phân quyền theo từng kênh"},
 	}

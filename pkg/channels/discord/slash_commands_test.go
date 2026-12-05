@@ -55,4 +55,14 @@ func TestGuildSlashCommandCountWithinDiscordLimit(t *testing.T) {
 	if len(cmds) == 0 || len(cmds) > 100 {
 		t.Fatalf("expected 1..100 guild slash commands, got %d", len(cmds))
 	}
+
+	seen := make(map[string]bool, len(cmds))
+	for _, c := range cmds {
+		seen[c.Name] = true
+	}
+	for _, required := range []string{"memory", "forget", "reflect"} {
+		if !seen[required] {
+			t.Fatalf("expected slash command %q to be registered", required)
+		}
+	}
 }
