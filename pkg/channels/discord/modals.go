@@ -97,23 +97,48 @@ func modalInputRow(customID, label, placeholder string, required bool, maxLen in
 	}
 }
 
-func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
+// fxzModalSpec defines all Discord popup modal forms with strict <= 45 char titles and labels.
+func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.MessageComponent, ok bool) {
 	switch cmdName {
 	case "np-set-pin":
-		c.respondModal(s, ic, modalNPSetPIN, "Thiết lập / Đổi mã PIN Root 6 số", []discordgo.MessageComponent{
+		return modalNPSetPIN, "Đặt / Đổi mã PIN Root 6 số", []discordgo.MessageComponent{
 			modalInputRow("new_pin", "Mã PIN mới (đúng 6 chữ số)", "Ví dụ: 310306", true, 6),
-			modalInputRow("old_pin", "Mã PIN cũ (bỏ trống nếu đặt lần đầu)", "Nhập PIN hiện tại nếu đang đổi", false, 6),
-			modalInputRow("reset_key", "Mã Reset server (chỉ dùng nếu quên PIN cũ)", "VAULT_RESET_KEY trong server", false, 128),
-		})
-		return true
+			modalInputRow("old_pin", "Mã PIN cũ (trống nếu đặt lần đầu)", "Nhập PIN hiện tại nếu đang đổi", false, 6),
+			modalInputRow("reset_key", "Mã Reset server (nếu quên PIN cũ)", "VAULT_RESET_KEY trên server", false, 128),
+		}, true
 
 	case "np-unlock":
-		c.respondModal(s, ic, modalNPUnlock, "Mở khóa Quyền Root NodePilot (30 ngày)", []discordgo.MessageComponent{
+		return modalNPUnlock, "Mở khóa Quyền Root (30 ngày)", []discordgo.MessageComponent{
 			modalInputRow("pin", "Nhập mã PIN Root 6 số", "6 chữ số bí mật", true, 6),
-		})
-		return true
+		}, true
 
-	case "np-lock":
+	case "memo-connect":
+		return modalMemoConnect, "Kết nối Tài khoản MemoStack", []discordgo.MessageComponent{
+			modalInputRow("alias", "Tên gợi nhớ (vd: personal, work)", "personal", true, 40),
+			modalInputRow("email", "Email đăng nhập MemoStack", "email@example.com", true, 120),
+			modalInputRow("password", "Mật khẩu (để trống nếu dùng Google)", "Trống nếu đăng nhập Google không pass", false, 128),
+		}, true
+
+	case "wl-connect":
+		return modalWLConnect, "Kết nối Tài khoản WaveLink", []discordgo.MessageComponent{
+			modalInputRow("username", "Username hoặc Email WaveLink", "admin123", true, 120),
+			modalInputRow("password", "Mật khẩu WaveLink", "Mật khẩu sẽ bị ẩn & mã hóa", true, 128),
+		}, true
+
+	case "yt-connect":
+		return modalYTConnect, "Kết nối YouTube OAuth 2.0", []discordgo.MessageComponent{
+			modalInputRow("client_id", "Bước 1: Google OAuth Client ID", "Bỏ trống ở Bước 2 nếu đã nhập", false, 200),
+			modalInputRow("client_secret", "Bước 1: Google OAuth Client Secret", "Bỏ trống ở Bước 2 nếu đã nhập", false, 200),
+			modalInputRow("auth_code", "Bước 2: URL localhost/?code=... hoặc mã", "Trống ở Bước 1 để nhận link cấp quyền", false, 1500),
+		}, true
+
+	default:
+		return "", "", nil, false
+	}
+}
+
+func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
+	if cmdName == "np-lock" {
 		out, err := callVaultInternalAPI("/internal/vault/pin/lock", map[string]string{"user_id": user.ID})
 		if err != nil {
 			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Lỗi khóa phiên Root: %s", err.Error()), true)
@@ -122,33 +147,14 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 		msg, _ := out["message"].(string)
 		c.respondInteractionText(s, ic, "**[FXZ harness]** "+msg, true)
 		return true
+	}
 
-	case "memo-connect":
-		c.respondModal(s, ic, modalMemoConnect, "Kết nối Tài khoản MemoStack (Lưu mã hóa)", []discordgo.MessageComponent{
-			modalInputRow("alias", "Tên gợi nhớ (vd: personal, work)", "personal", true, 40),
-			modalInputRow("email", "Email đăng nhập MemoStack", "email@example.com", true, 120),
-			modalInputRow("password", "Mật khẩu MemoStack (không lưu trong chat)", "Mật khẩu sẽ bị ẩn & mã hóa", true, 128),
-		})
-		return true
-
-	case "wl-connect":
-		c.respondModal(s, ic, modalWLConnect, "Kết nối Tài khoản WaveLink (Lưu mã hóa)", []discordgo.MessageComponent{
-			modalInputRow("username", "Username hoặc Email WaveLink", "admin123", true, 120),
-			modalInputRow("password", "Mật khẩu WaveLink (không lưu trong chat)", "Mật khẩu sẽ bị ẩn & mã hóa", true, 128),
-		})
-		return true
-
-	case "yt-connect":
-		c.respondModal(s, ic, modalYTConnect, "Kết nối YouTube OAuth 2.0 (2 bước)", []discordgo.MessageComponent{
-			modalInputRow("client_id", "Bước 1: Google OAuth Client ID", "Bỏ trống ở Bước 2 nếu đã nhập", false, 200),
-			modalInputRow("client_secret", "Bước 1: Google OAuth Client Secret", "Bỏ trống ở Bước 2 nếu đã nhập", false, 200),
-			modalInputRow("auth_code", "Bước 2: Dán URL http://localhost/?code=... sau khi xác nhận", "Để trống ở Bước 1 để nhận link cấp quyền", false, 1500),
-		})
-		return true
-
-	default:
+	customID, title, rows, ok := fxzModalSpec(cmdName)
+	if !ok {
 		return false
 	}
+	c.respondModal(s, ic, customID, title, rows)
+	return true
 }
 
 func (c *DiscordChannel) respondModal(s *discordgo.Session, ic *discordgo.InteractionCreate, customID, title string, rows []discordgo.MessageComponent) {
