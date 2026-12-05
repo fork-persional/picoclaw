@@ -1,6 +1,11 @@
 package discord
 
-import "testing"
+import (
+	"testing"
+	"unicode/utf8"
+
+	"github.com/bwmarrin/discordgo"
+)
 
 func TestContainsSensitiveSecret(t *testing.T) {
 	positives := []string{
@@ -28,6 +33,37 @@ func TestContainsSensitiveSecret(t *testing.T) {
 	for _, s := range negatives {
 		if containsSensitiveSecret(s) {
 			t.Fatalf("unexpected false positive secret match for %q", s)
+		}
+	}
+}
+
+func TestAllModalSpecsWithinDiscord45CharLimit(t *testing.T) {
+	cmds := []string{"np-set-pin", "np-unlock", "memo-connect", "wl-connect", "yt-connect"}
+	for _, cmd := range cmds {
+		customID, title, rows, ok := fxzModalSpec(cmd)
+		if !ok || customID == "" {
+			t.Fatalf("missing modal spec for %s", cmd)
+		}
+		if n := utf8.RuneCountInString(title); n < 1 || n > 45 {
+			t.Fatalf("modal %s title rune length %d out of [1,45]: %q", cmd, n, title)
+		}
+		for _, r := range rows {
+			ar, ok := r.(discordgo.ActionsRow)
+			if !ok {
+				t.Fatalf("modal %s expected ActionsRow", cmd)
+			}
+			for _, c := range ar.Components {
+				ti, ok := c.(discordgo.TextInput)
+				if !ok {
+					t.Fatalf("modal %s expected TextInput", cmd)
+				}
+				if n := utf8.RuneCountInString(ti.Label); n < 1 || n > 45 {
+					t.Fatalf("modal %s field %s label rune length %d out of [1,45]: %q", cmd, ti.CustomID, n, ti.Label)
+				}
+				if cmd == "memo-connect" && ti.CustomID == "password" && ti.Required {
+					t.Fatalf("memo-connect password field must be optional for Google login accounts")
+				}
+			}
 		}
 	}
 }
