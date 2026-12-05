@@ -59,6 +59,8 @@ type DiscordChannel struct {
 	ttsMu     sync.Mutex
 	cancelTTS context.CancelFunc
 	ttsPlayID uint64
+
+	policy *discordChannelPolicy
 }
 
 func NewDiscordChannel(
@@ -78,6 +80,7 @@ func NewDiscordChannel(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create discord session: %w", err)
 	}
+	session.Identify.Intents = discordgo.IntentsAllWithoutPrivileged | discordgo.IntentMessageContent
 
 	if err := applyDiscordProxy(session, cfg.Proxy); err != nil {
 		return nil, err
@@ -101,6 +104,18 @@ func NewDiscordChannel(
 	ch.playTTSFn = ch.playTTS
 	ch.ttsVoiceFn = ch.voiceConnectionForTTS
 	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
+
+	if policyPath := os.Getenv("FXZ_DISCORD_POLICY_FILE"); policyPath != "" {
+		p, pErr := loadDiscordChannelPolicy(policyPath)
+		if pErr != nil {
+			logger.WarnCF("discord", "Failed to load FXZ_DISCORD_POLICY_FILE", map[string]any{
+				"path":  policyPath,
+				"error": pErr.Error(),
+			})
+		} else {
+			ch.policy = p
+		}
+	}
 	return ch, nil
 }
 
@@ -117,6 +132,7 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 	c.botUserID = botUser.ID
 
 	c.session.AddHandler(c.handleMessage)
+	c.session.AddHandler(c.handleInteraction)
 
 	go c.listenVoiceControl(c.ctx)
 
@@ -124,6 +140,7 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to open discord session: %w", err)
 	}
 
+	c.registerGuildSlashCommands(botUser.ID)
 	c.SetRunning(true)
 
 	logger.InfoCF("discord", "Discord bot connected", map[string]any{
@@ -584,6 +601,18 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 	// Resolve Discord refs in main content before concatenation to avoid
 	// double-expanding links that appear in the referenced message.
 	content = c.resolveDiscordRefs(s, content, m.GuildID)
+
+	if slashCmd, isSlash := extractLeadingSlashCommand(content); isSlash {
+		if m.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(m.ChannelID, slashCmd) {
+			denyMsg := fmt.Sprintf("**[FXZ harness]** Lệnh `/%s` không dùng ở kênh này. Vui lòng chạy tại: %s",
+				slashCmd, c.policy.allowedChannelsHint(slashCmd))
+			_, _ = c.sendChunk(c.ctx, m.ChannelID, denyMsg, m.ID)
+			return
+		}
+		if slashCmd == "clear-chat" {
+			content = "/clear"
+		}
+	}
 
 	// Prepend referenced (quoted) message content if this is a reply
 	if m.MessageReference != nil && m.ReferencedMessage != nil {
