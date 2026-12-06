@@ -93,9 +93,9 @@ func (al *AgentLoop) sendTranscriptionFeedback(
 
 	var feedbackMsg string
 	if len(nonEmpty) > 0 {
-		feedbackMsg = "Transcript: " + strings.Join(nonEmpty, "\n")
+		feedbackMsg = "> **Nghe được:** " + strings.Join(nonEmpty, "\n")
 	} else {
-		feedbackMsg = "No voice detected in the audio"
+		feedbackMsg = "> Không nhận diện được giọng nói trong đoạn âm thanh."
 	}
 
 	err := al.channelManager.SendMessage(ctx, bus.OutboundMessage{

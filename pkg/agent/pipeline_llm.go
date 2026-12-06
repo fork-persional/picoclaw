@@ -610,6 +610,41 @@ func (p *Pipeline) CallLLM(
 		if responseContent == "" && exec.response.ReasoningContent != "" && ts.channel != "pico" {
 			responseContent = exec.response.ReasoningContent
 		}
+		trimmed := strings.TrimSpace(responseContent)
+		if isSilentSentinelResponse(trimmed) || (trimmed == "" && isSilentBackgroundTurn(ts)) {
+			cancelConfiguredStreamingLLM(turnCtx, exec)
+			exec.silentSuppressed = true
+			exec.finalContent = ""
+			logger.InfoCF("agent", "Suppressing silent turn outbound reply",
+				map[string]any{
+					"agent_id":    ts.agent.ID,
+					"iteration":   iteration,
+					"session_key": ts.sessionKey,
+				})
+			return ControlBreak, nil
+		}
+		if trimmed == "" && !exec.gracefulTerminal && exec.streamingPublisher == nil && exec.emptyResponseRetries < 1 && iteration < ts.agent.MaxIterations {
+			cancelConfiguredStreamingLLM(turnCtx, exec)
+			exec.emptyResponseRetries++
+			logger.WarnCF("agent", "LLM returned empty response on interactive turn; retrying once",
+				map[string]any{
+					"agent_id":    ts.agent.ID,
+					"iteration":   iteration,
+					"session_key": ts.sessionKey,
+				})
+			if iteration > 1 {
+				exec.messages = append(exec.messages, providers.Message{
+					Role:    "user",
+					Content: "Phản hồi vừa rồi bị trống. Hãy tổng hợp ngắn gọn kết quả cho người dùng.",
+				})
+			}
+			select {
+			case <-turnCtx.Done():
+				return ControlBreak, turnCtx.Err()
+			case <-time.After(400 * time.Millisecond):
+			}
+			return ControlContinue, nil
+		}
 		if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			logger.InfoCF("agent", "Steering arrived after direct LLM response; continuing turn",
@@ -858,4 +893,33 @@ func transientLLMRetryReason(err error) (string, bool) {
 	}
 
 	return "", false
+}
+
+func isSilentSentinelResponse(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	switch strings.ToUpper(trimmed) {
+	case "NO_REPLY", "[NO_REPLY]", "[SILENT]", "SILENT_OK":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSilentBackgroundTurn(ts *turnState) bool {
+	if ts == nil {
+		return false
+	}
+	sk := strings.ToLower(strings.TrimSpace(ts.sessionKey))
+	if strings.HasPrefix(sk, "agent:cron-") || strings.HasPrefix(sk, "cron-") {
+		return true
+	}
+	for _, alias := range ts.opts.Dispatch.SessionAliases {
+		a := strings.ToLower(strings.TrimSpace(alias))
+		if strings.HasPrefix(a, "agent:cron-") || strings.HasPrefix(a, "cron-") {
+			return true
+		}
+	}
+	return false
 }

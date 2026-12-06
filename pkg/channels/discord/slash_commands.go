@@ -422,6 +422,54 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
 			},
 		},
+		{
+			Name:        "router-oauth",
+			Description: "Thêm nhà cung cấp OAuth vào 9Router-Go (antigravity, claude, codex, gemini-cli, github, kiro...)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "provider",
+					Description: "Chọn hoặc gõ tên nhà cung cấp OAuth",
+					Required:    true,
+					Choices: []*discordgo.ApplicationCommandOptionChoice{
+						{Name: "Antigravity (Google AI)", Value: "antigravity"},
+						{Name: "Gemini CLI (Google)", Value: "gemini-cli"},
+						{Name: "Claude (Anthropic)", Value: "claude"},
+						{Name: "Codex (OpenAI ChatGPT)", Value: "codex"},
+						{Name: "GitHub Copilot", Value: "github"},
+						{Name: "Kiro", Value: "kiro"},
+						{Name: "Kimi", Value: "kimi"},
+						{Name: "Qoder", Value: "qoder"},
+						{Name: "MiniMax Code", Value: "minimax-code"},
+						{Name: "GLM (Z.ai)", Value: "glm"},
+					},
+				},
+			},
+		},
+		{Name: "router-add-key", Description: "Popup ẩn thêm API Key (Groq, OpenRouter, Gemini, OpenAI...) vào 9Router-Go"},
+		{Name: "google-connect", Description: "Popup ẩn kết nối Gmail & Google Calendar qua OAuth 2.0"},
+		{Name: "sec-verify-pin", Description: "Popup ẩn xác thực mã PIN Root 6 số (mở khóa 5 phút thao tác tắt/xóa VPS)"},
+		{
+			Name:        "sec-otp-request",
+			Description: "Gửi mã OTP 6 số về Gmail liên kết (quên PIN, đổi PIN hoặc đổi mật khẩu)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "purpose",
+					Description: "Mục đích gửi OTP",
+					Required:    false,
+					Choices: []*discordgo.ApplicationCommandOptionChoice{
+						{Name: "Quên PIN Root (reset_pin)", Value: "reset_pin"},
+						{Name: "Đổi PIN Root (change_pin)", Value: "change_pin"},
+						{Name: "Đổi mật khẩu (change_password)", Value: "change_password"},
+					},
+				},
+			},
+		},
+		{Name: "sec-reset-pin", Description: "Popup ẩn khôi phục mã PIN Root bằng OTP Gmail"},
+		{Name: "sec-change-pin", Description: "Popup ẩn đổi mã PIN Root 2 lớp (PIN cũ + OTP Gmail)"},
+		{Name: "vc-join", Description: "Gọi JARVIS vào kênh Voice bạn đang ngồi để nói chuyện trực tiếp"},
+		{Name: "vc-leave", Description: "Cho JARVIS rời khỏi kênh Voice hiện tại"},
 		{Name: "clear-chat", Description: "Xóa ngữ cảnh hội thoại hiện tại của FXZ harness về lúc ban đầu"},
 		{Name: "fxz", Description: "Xem danh sách toàn bộ lệnh nhanh và phân quyền theo từng kênh"},
 	}
@@ -496,6 +544,11 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	}
 
 	if c.maybeHandleSecretSlashCommand(s, ic, user, cmdName) {
+		return
+	}
+
+	if cmdName == "vc-join" || cmdName == "vc-leave" {
+		c.handleVoiceSlashCommand(s, ic, user, cmdName)
 		return
 	}
 

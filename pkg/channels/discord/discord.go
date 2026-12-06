@@ -17,10 +17,12 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/sipeed/picoclaw/pkg/audio"
+	"github.com/sipeed/picoclaw/pkg/audio/live"
 	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
@@ -39,26 +41,38 @@ var (
 
 type DiscordChannel struct {
 	*channels.BaseChannel
-	bc         *config.Channel
-	session    *discordgo.Session
-	config     *config.DiscordSettings
-	ctx        context.Context
-	cancel     context.CancelFunc
-	typingMu   sync.Mutex
-	typingStop map[string]chan struct{} // chatID → stop signal
-	progress   *channels.ToolFeedbackAnimator
-	botUserID  string // stored for mention checking
-	bus        *bus.MessageBus
-	tts        tts.TTSProvider
-	playTTSFn  func(context.Context, *discordgo.VoiceConnection, string, uint64)
-	ttsVoiceFn func(string) (*discordgo.VoiceConnection, bool)
-	voiceMu    sync.RWMutex
-	voiceSSRC  map[string]map[uint32]string // guildID -> ssrc -> userID
+	bc                       *config.Channel
+	session                  *discordgo.Session
+	config                   *config.DiscordSettings
+	ctx                      context.Context
+	cancel                   context.CancelFunc
+	typingMu                 sync.Mutex
+	typingStop               map[string]chan struct{} // chatID → stop signal
+	progress                 *channels.ToolFeedbackAnimator
+	botUserID                string // stored for mention checking
+	bus                      *bus.MessageBus
+	tts                      tts.TTSProvider
+	playTTSFn                func(context.Context, *discordgo.VoiceConnection, string, uint64)
+	ttsVoiceFn               func(string) (*discordgo.VoiceConnection, bool)
+	voiceMu                  sync.RWMutex
+	voiceSSRC                map[string]map[uint32]string // guildID -> ssrc -> userID
+	voiceActiveGuild         map[string]bool
+	liveSessions             map[string]*live.Session
+	autoVoiceChannelID       string
+	voiceTranscriptChannelID string
+
+	statusMu       sync.RWMutex
+	statusStates   map[string]*chatStatusState
+	guildNickCache map[string]string
+	chatGuildCache map[string]string
+	statusSub      runtimeevents.Subscription
+	liveActionExec func(ctx context.Context, chatID, senderID, request string) (string, error)
 
 	// TTS interruption: cancel active playback when user speaks
-	ttsMu     sync.Mutex
-	cancelTTS context.CancelFunc
-	ttsPlayID uint64
+	ttsMu        sync.Mutex
+	cancelTTS    context.CancelFunc
+	ttsPlayID    uint64
+	ttsStartedAt time.Time
 
 	policy *discordChannelPolicy
 }
@@ -92,14 +106,21 @@ func NewDiscordChannel(
 	)
 
 	ch := &DiscordChannel{
-		BaseChannel: base,
-		bc:          bc,
-		session:     session,
-		config:      cfg,
-		ctx:         context.Background(),
-		typingStop:  make(map[string]chan struct{}),
-		bus:         bus,
-		voiceSSRC:   make(map[string]map[uint32]string),
+		BaseChannel:              base,
+		bc:                       bc,
+		session:                  session,
+		config:                   cfg,
+		ctx:                      context.Background(),
+		typingStop:               make(map[string]chan struct{}),
+		bus:                      bus,
+		voiceSSRC:                make(map[string]map[uint32]string),
+		voiceActiveGuild:         make(map[string]bool),
+		liveSessions:             make(map[string]*live.Session),
+		statusStates:             make(map[string]*chatStatusState),
+		guildNickCache:           make(map[string]string),
+		chatGuildCache:           make(map[string]string),
+		autoVoiceChannelID:       strings.TrimSpace(os.Getenv("DISCORD_AUTO_VOICE_CHANNEL_ID")),
+		voiceTranscriptChannelID: strings.TrimSpace(os.Getenv("DISCORD_VOICE_TRANSCRIPT_CHANNEL_ID")),
 	}
 	ch.playTTSFn = ch.playTTS
 	ch.ttsVoiceFn = ch.voiceConnectionForTTS
@@ -133,6 +154,8 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 
 	c.session.AddHandler(c.handleMessage)
 	c.session.AddHandler(c.handleInteraction)
+	c.session.AddHandler(c.handleVoiceStateUpdate)
+	c.session.AddHandler(c.handleGuildMemberUpdate)
 
 	go c.listenVoiceControl(c.ctx)
 
@@ -171,6 +194,22 @@ func (c *DiscordChannel) Stop(ctx context.Context) error {
 		c.progress.StopAll()
 	}
 
+	c.statusMu.Lock()
+	if c.statusSub != nil {
+		_ = c.statusSub.Close()
+		c.statusSub = nil
+	}
+	c.statusMu.Unlock()
+
+	c.voiceMu.Lock()
+	for gid, ls := range c.liveSessions {
+		if ls != nil {
+			ls.Close()
+		}
+		delete(c.liveSessions, gid)
+	}
+	c.voiceMu.Unlock()
+
 	if err := c.session.Close(); err != nil {
 		return fmt.Errorf("failed to close discord session: %w", err)
 	}
@@ -193,6 +232,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	}
 
 	isToolFeedback := outboundMessageIsToolFeedback(msg)
+	isVoiceTranscript := outboundMessageIsVoiceTranscript(msg)
 	if isToolFeedback {
 		if msgID, handled, err := c.progress.Update(ctx, channelID, msg.Content); handled {
 			if err != nil {
@@ -202,14 +242,27 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 		}
 	}
 	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(channelID)
-	c.maybeStartTTS(channelID, msg.Content, isToolFeedback)
-	if !isToolFeedback {
+	if !isVoiceTranscript {
+		c.maybeStartTTS(channelID, msg.Content, isToolFeedback)
+	}
+	if !isToolFeedback && !isVoiceTranscript {
 		if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, msg); handled {
 			return msgIDs, nil
 		}
 	}
 
 	content := msg.Content
+	if !isToolFeedback {
+		content = redactDiscordSecretEcho(content)
+	}
+	if !isToolFeedback && !isVoiceTranscript {
+		if msgID, ok := c.finalizeStatusMessage(ctx, channelID, content); ok {
+			if hasTrackedMsg {
+				c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+			}
+			return []string{msgID}, nil
+		}
+	}
 	if isToolFeedback {
 		content = channels.InitialAnimatedToolFeedbackContent(msg.Content)
 	}
@@ -248,6 +301,7 @@ func (c *DiscordChannel) maybeStartTTS(channelID, content string, isToolFeedback
 	c.ttsPlayID++
 	playID := c.ttsPlayID
 	c.cancelTTS = ttsCancel
+	c.ttsStartedAt = time.Now()
 	playFn := c.playTTSFn
 	c.ttsMu.Unlock()
 
@@ -417,6 +471,23 @@ func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
 }
 
+func outboundMessageIsVoiceTranscript(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "voice_transcript")
+}
+
+var (
+	discordLeakTokenRe = regexp.MustCompile(`(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|GOCSPX-[A-Za-z0-9_-]{8,}|ATATT3[A-Za-z0-9_=:-]{12,})`)
+	discordLeakPINRe   = regexp.MustCompile(`(?i)\b(mã\s*pin|ma\s*pin|pin|otp|mật\s*khẩu)\s*(là|la|:|=)?\s*(\d{6})\b`)
+)
+
+func redactDiscordSecretEcho(s string) string {
+	out := discordLeakTokenRe.ReplaceAllString(s, "[REDACTED]")
+	return discordLeakPINRe.ReplaceAllString(out, "$1 [ĐÃ ẨN]")
+}
+
 func (c *DiscordChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
 	if c.progress == nil {
 		return "", false
@@ -566,6 +637,12 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 			"user_id": m.Author.ID,
 		})
 		return
+	}
+
+	if m.GuildID != "" {
+		c.statusMu.Lock()
+		c.chatGuildCache[m.ChannelID] = m.GuildID
+		c.statusMu.Unlock()
 	}
 
 	if m.GuildID != "" && containsSensitiveSecret(m.Content) {

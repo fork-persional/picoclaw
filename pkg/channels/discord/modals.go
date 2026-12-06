@@ -18,11 +18,16 @@ import (
 )
 
 const (
-	modalNPSetPIN    = "fxz_modal_np_set_pin"
-	modalNPUnlock    = "fxz_modal_np_unlock"
-	modalMemoConnect = "fxz_modal_memo_connect"
-	modalWLConnect   = "fxz_modal_wl_connect"
-	modalYTConnect   = "fxz_modal_yt_connect"
+	modalNPSetPIN      = "fxz_modal_np_set_pin"
+	modalNPUnlock      = "fxz_modal_np_unlock"
+	modalMemoConnect   = "fxz_modal_memo_connect"
+	modalWLConnect     = "fxz_modal_wl_connect"
+	modalYTConnect     = "fxz_modal_yt_connect"
+	modalRouterAddKey  = "fxz_modal_router_add_key"
+	modalGoogleConnect = "fxz_modal_google_connect"
+	modalSecVerifyPIN  = "fxz_modal_sec_verify_pin"
+	modalSecResetPIN   = "fxz_modal_sec_reset_pin"
+	modalSecChangePIN  = "fxz_modal_sec_change_pin"
 )
 
 var (
@@ -56,20 +61,38 @@ func callVaultInternalAPI(path string, payload any) (map[string]any, error) {
 		return nil, fmt.Errorf("chưa cấu hình VAULT_INTERNAL_TOKEN trên picoclaw")
 	}
 	b, _ := json.Marshal(payload)
+	contentType := "application/json"
+	ipcKey, useEnc := loadFXZIPCKey()
+	if useEnc {
+		sealed, err := sealFXZIPC(ipcKey, b)
+		if err != nil {
+			return nil, fmt.Errorf("lỗi mã hóa IPC: %w", err)
+		}
+		b = sealed
+		contentType = fxzEncMediaType
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-FXZ-Internal-Token", tok)
+	if useEnc {
+		req.Header.Set(fxzEncHeader, fxzEncValue)
+	}
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if useEnc && strings.EqualFold(strings.TrimSpace(resp.Header.Get(fxzEncHeader)), fxzEncValue) {
+		if plain, decErr := openFXZIPC(ipcKey, raw); decErr == nil {
+			raw = plain
+		}
+	}
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
 	if resp.StatusCode >= 300 {
@@ -132,6 +155,39 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 			modalInputRow("auth_code", "Bước 2: URL localhost/?code=... hoặc mã", "Trống ở Bước 1 để nhận link cấp quyền", false, 1500),
 		}, true
 
+	case "router-add-key":
+		return modalRouterAddKey, "Thêm API Key vào 9Router-Go", []discordgo.MessageComponent{
+			modalInputRow("provider", "Tên nhà cung cấp (groq, openrouter...)", "groq / openrouter / gemini / openai", true, 40),
+			modalInputRow("name", "Tên gợi nhớ tài khoản (tùy chọn)", "vd: groq-free-1", false, 60),
+			modalInputRow("api_key", "API Key bí mật (ẩn khỏi chat)", "gsk_... / sk-or-... / AIza...", true, 300),
+		}, true
+
+	case "google-connect":
+		return modalGoogleConnect, "Kết nối Gmail & Google Calendar", []discordgo.MessageComponent{
+			modalInputRow("client_id", "Bước 1: Google Client ID (trống nếu có)", "Dùng chung /yt-connect nếu đã nhập", false, 200),
+			modalInputRow("client_secret", "Bước 1: Client Secret (trống nếu có)", "Dùng chung /yt-connect nếu đã nhập", false, 200),
+			modalInputRow("auth_code", "Bước 2: URL localhost/?code=... hoặc mã", "Trống ở Bước 1 để nhận link cấp quyền", false, 1500),
+		}, true
+
+	case "sec-verify-pin":
+		return modalSecVerifyPIN, "Xác thực PIN Root (Hiệu lực 5 phút)", []discordgo.MessageComponent{
+			modalInputRow("pin", "Mã PIN NodePilot 6 chữ số", "6 chữ số bí mật", true, 6),
+			modalInputRow("purpose", "Mục đích thao tác (tùy chọn)", "vd: Tắt container hoặc xóa file", false, 100),
+		}, true
+
+	case "sec-reset-pin":
+		return modalSecResetPIN, "Khôi phục PIN Root qua Gmail OTP", []discordgo.MessageComponent{
+			modalInputRow("otp_code", "Mã OTP 6 số nhận từ Gmail", "6 chữ số OTP", true, 6),
+			modalInputRow("new_pin", "Mã PIN Root mới (đúng 6 số)", "6 chữ số bí mật mới", true, 6),
+		}, true
+
+	case "sec-change-pin":
+		return modalSecChangePIN, "Đổi PIN Root 2 lớp (PIN cũ + OTP)", []discordgo.MessageComponent{
+			modalInputRow("old_pin", "Mã PIN Root hiện tại (6 số)", "6 chữ số cũ", true, 6),
+			modalInputRow("new_pin", "Mã PIN Root mới (đúng 6 số)", "6 chữ số mới", true, 6),
+			modalInputRow("otp_code", "Mã OTP 6 số nhận từ Gmail", "6 chữ số OTP", true, 6),
+		}, true
+
 	default:
 		return "", "", nil, false
 	}
@@ -146,6 +202,46 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 		}
 		msg, _ := out["message"].(string)
 		c.respondInteractionText(s, ic, "**[FXZ harness]** "+msg, true)
+		return true
+	}
+
+	if cmdName == "sec-otp-request" {
+		purpose := "reset_pin"
+		for _, opt := range ic.ApplicationCommandData().Options {
+			if opt.Name == "purpose" && strings.TrimSpace(opt.StringValue()) != "" {
+				purpose = strings.TrimSpace(opt.StringValue())
+			}
+		}
+		out, err := callVaultInternalAPI("/internal/security/otp-request", map[string]string{
+			"purpose": purpose,
+			"detail":  "Yêu cầu từ Discord slash command /sec-otp-request",
+		})
+		if err != nil {
+			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness · Bảo mật]** Lỗi gửi OTP Gmail: %s", err.Error()), true)
+			return true
+		}
+		msg, _ := out["message"].(string)
+		c.respondInteractionText(s, ic, "**[FXZ harness · Bảo mật]** "+msg, true)
+		return true
+	}
+
+	if cmdName == "router-oauth" {
+		provider := ""
+		for _, opt := range ic.ApplicationCommandData().Options {
+			if opt.Name == "provider" {
+				provider = strings.TrimSpace(opt.StringValue())
+			}
+		}
+		out, err := callVaultInternalAPI("/internal/vault/router/oauth-start", map[string]string{
+			"provider":   provider,
+			"channel_id": ic.ChannelID,
+		})
+		if err != nil {
+			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Không thể tạo link OAuth `%s`: %s", provider, err.Error()), true)
+			return true
+		}
+		msg, _ := out["message"].(string)
+		c.respondInteractionText(s, ic, msg, true)
 		return true
 	}
 
@@ -230,6 +326,35 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"client_id":     vals["client_id"],
 			"client_secret": vals["client_secret"],
 			"auth_code":     vals["auth_code"],
+		})
+	case modalRouterAddKey:
+		out, err = callVaultInternalAPI("/internal/vault/router/add-apikey", map[string]string{
+			"provider": vals["provider"],
+			"name":     vals["name"],
+			"api_key":  vals["api_key"],
+		})
+	case modalGoogleConnect:
+		out, err = callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]string{
+			"client_id":     vals["client_id"],
+			"client_secret": vals["client_secret"],
+			"auth_code":     vals["auth_code"],
+		})
+	case modalSecVerifyPIN:
+		out, err = callVaultInternalAPI("/internal/security/verify-pin", map[string]string{
+			"user_id": "owner",
+			"pin":     vals["pin"],
+			"purpose": vals["purpose"],
+		})
+	case modalSecResetPIN:
+		out, err = callVaultInternalAPI("/internal/security/reset-pin-otp", map[string]string{
+			"otp_code": vals["otp_code"],
+			"new_pin":  vals["new_pin"],
+		})
+	case modalSecChangePIN:
+		out, err = callVaultInternalAPI("/internal/security/change-pin-otp", map[string]string{
+			"old_pin":  vals["old_pin"],
+			"new_pin":  vals["new_pin"],
+			"otp_code": vals["otp_code"],
 		})
 	default:
 		c.respondInteractionText(s, ic, "**[FXZ harness]** Form xác thực không hợp lệ.", true)

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/sipeed/picoclaw/pkg/audio"
+	"github.com/sipeed/picoclaw/pkg/audio/live"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -72,7 +74,7 @@ func (c *DiscordChannel) handleVoiceCommand(s *discordgo.Session, m *discordgo.M
 			return true
 		}
 
-		go c.receiveVoice(vc, m.GuildID, m.ChannelID)
+		go c.receiveVoice(vc, m.GuildID, c.transcriptTargetChannel(m.ChannelID))
 		if _, sendErr := s.ChannelMessageSend(
 			m.ChannelID,
 			"Joined Voice Channel! Listening for audio...",
@@ -109,6 +111,124 @@ func (c *DiscordChannel) handleVoiceCommand(s *discordgo.Session, m *discordgo.M
 		return true
 	}
 	return false
+}
+
+func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) {
+	if cmdName == "vc-join" {
+		vs, err := s.State.VoiceState(ic.GuildID, user.ID)
+		if err != nil || vs == nil {
+			c.respondInteractionText(s, ic, "**[FXZ harness]** Bạn cần vào một kênh Voice trước rồi mới gọi `/vc-join` nhé!", true)
+			return
+		}
+		vc, err := s.ChannelVoiceJoin(c.ctx, ic.GuildID, vs.ChannelID, false, false)
+		if err != nil {
+			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Không thể tham gia kênh Voice: %v", err), true)
+			return
+		}
+		go c.receiveVoice(vc, ic.GuildID, c.transcriptTargetChannel(ic.ChannelID))
+		c.respondInteractionText(s, ic, "**[FXZ harness · Voice]** Đã tham gia kênh Voice! Bạn cứ nói tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", false)
+		return
+	}
+	if cmdName == "vc-leave" {
+		vc, exists := s.VoiceConnections[ic.GuildID]
+		if exists && vc != nil {
+			_ = vc.Disconnect(c.ctx)
+			c.respondInteractionText(s, ic, "**[FXZ harness · Voice]** Đã rời khỏi kênh Voice.", false)
+		} else {
+			c.respondInteractionText(s, ic, "**[FXZ harness · Voice]** Bot hiện không ở trong kênh Voice nào.", true)
+		}
+	}
+}
+
+func (c *DiscordChannel) transcriptTargetChannel(fallback string) string {
+	if strings.TrimSpace(c.voiceTranscriptChannelID) != "" {
+		return strings.TrimSpace(c.voiceTranscriptChannelID)
+	}
+	return fallback
+}
+
+// handleVoiceStateUpdate automatically joins jarvis-voice when an authorized user enters
+// and cleanly leaves when the user exits, mirroring conversations into #jarvis-transcript.
+func (c *DiscordChannel) handleVoiceStateUpdate(s *discordgo.Session, vsu *discordgo.VoiceStateUpdate) {
+	if vsu == nil || vsu.GuildID == "" || c.autoVoiceChannelID == "" {
+		return
+	}
+	if vsu.UserID == "" || vsu.UserID == c.botUserID {
+		return
+	}
+
+	sender := bus.SenderInfo{
+		Platform:    "discord",
+		PlatformID:  vsu.UserID,
+		CanonicalID: identity.BuildCanonicalID("discord", vsu.UserID),
+	}
+	if !c.IsAllowedSender(sender) {
+		return
+	}
+
+	targetChat := c.transcriptTargetChannel(vsu.ChannelID)
+
+	// User joined the dedicated jarvis-voice channel
+	if vsu.ChannelID == c.autoVoiceChannelID {
+		c.voiceMu.Lock()
+		alreadyActive := c.voiceActiveGuild[vsu.GuildID]
+		c.voiceMu.Unlock()
+		if alreadyActive {
+			return
+		}
+
+		logger.InfoCF("discord", "Auto-joining dedicated JARVIS voice channel", map[string]any{
+			"guild":      vsu.GuildID,
+			"voice_ch":   c.autoVoiceChannelID,
+			"transcript": targetChat,
+			"user_id":    vsu.UserID,
+		})
+		vc, err := s.ChannelVoiceJoin(c.ctx, vsu.GuildID, c.autoVoiceChannelID, false, false)
+		if err != nil {
+			logger.WarnCF("discord", "Auto-join voice channel failed", map[string]any{
+				"error": err.Error(),
+			})
+			return
+		}
+
+		c.voiceMu.Lock()
+		c.voiceActiveGuild[vsu.GuildID] = true
+		c.voiceMu.Unlock()
+
+		go c.receiveVoice(vc, vsu.GuildID, targetChat)
+		if live.HasGeminiLiveConfig() {
+			_, _ = c.sendChunk(c.ctx, targetChat, fmt.Sprintf("**[JARVIS · Gemini Live]** Phiên thoại realtime (`%s`) đã sẵn sàng trong `jarvis-voice`. Bạn có thể nói chuyện trực tiếp ngay bây giờ!", live.EffectiveVoice()), "")
+		} else {
+			_, _ = c.sendChunk(c.ctx, targetChat, "**[JARVIS · Voice]** Phiên thoại realtime đã bắt đầu (tự động kết nối vào `jarvis-voice`). Bạn có thể nói chuyện trực tiếp ngay bây giờ!", "")
+			c.maybeStartTTS(targetChat, "Chào Stephen, JARVIS đã kết nối và sẵn sàng.", false)
+		}
+		return
+	}
+
+	// User left jarvis-voice (or switched to another channel)
+	if vsu.BeforeUpdate != nil && vsu.BeforeUpdate.ChannelID == c.autoVoiceChannelID && vsu.ChannelID != c.autoVoiceChannelID {
+		stillOccupied := false
+		if guild, err := s.State.Guild(vsu.GuildID); err == nil && guild != nil {
+			for _, st := range guild.VoiceStates {
+				if st.ChannelID == c.autoVoiceChannelID && st.UserID != c.botUserID {
+					stillOccupied = true
+					break
+				}
+			}
+		}
+		if stillOccupied {
+			return
+		}
+		c.stopLiveSession(vsu.GuildID)
+		vc, exists := s.VoiceConnections[vsu.GuildID]
+		if exists && vc != nil {
+			_ = vc.Disconnect(c.ctx)
+		}
+		c.voiceMu.Lock()
+		delete(c.voiceActiveGuild, vsu.GuildID)
+		c.voiceMu.Unlock()
+		_, _ = c.sendChunk(c.ctx, targetChat, "**[JARVIS · Voice]** Đã kết thúc phiên thoại realtime và rời khỏi `jarvis-voice`.", "")
+	}
 }
 
 func VoiceReceiveActive(vc *discordgo.VoiceConnection) bool {
@@ -149,10 +269,17 @@ func (c *DiscordChannel) receiveVoice(vc *discordgo.VoiceConnection, guildID str
 	})
 
 	defer func() {
+		c.stopLiveSession(guildID)
 		c.voiceMu.Lock()
 		delete(c.voiceSSRC, guildID)
+		delete(c.voiceActiveGuild, guildID)
 		c.voiceMu.Unlock()
 	}()
+
+	var liveSess *live.Session
+	if live.HasGeminiLiveConfig() {
+		liveSess = c.tryStartGeminiLiveSession(vc, guildID, chatID)
+	}
 
 	go func(ctx context.Context, vc *discordgo.VoiceConnection) {
 		// Recover from potential panics if OpusSend is closed mid-send.
@@ -241,24 +368,26 @@ func (c *DiscordChannel) receiveVoice(vc *discordgo.VoiceConnection, guildID str
 				"len":  len(p.Opus),
 				"ssrc": p.SSRC,
 			})
-			// Interruption detection: if user sends voice while TTS is playing,
-			// cancel TTS after a short debounce (3 packets in 200ms)
-			now := time.Now()
-			if now.Sub(lastInterruptAt) > 500*time.Millisecond {
-				interruptCount = 0
-			}
-			interruptCount++
-			lastInterruptAt = now
-
-			if interruptCount >= 3 {
-				c.ttsMu.Lock()
-				if c.cancelTTS != nil {
-					c.cancelTTS()
-					c.cancelTTS = nil
-					logger.InfoCF("discord", "TTS interrupted by user voice", nil)
+			// Interruption detection: ignore DTX/silence frames (<= 12 bytes),
+			// enforce a 450ms grace period after TTS starts, and require >= 8 speech packets within 400ms.
+			if len(p.Opus) > 12 {
+				now := time.Now()
+				if now.Sub(lastInterruptAt) > 400*time.Millisecond {
+					interruptCount = 0
 				}
-				c.ttsMu.Unlock()
-				interruptCount = 0
+				interruptCount++
+				lastInterruptAt = now
+
+				if interruptCount >= 8 {
+					c.ttsMu.Lock()
+					if c.cancelTTS != nil && (c.ttsStartedAt.IsZero() || now.Sub(c.ttsStartedAt) >= 450*time.Millisecond) {
+						c.cancelTTS()
+						c.cancelTTS = nil
+						logger.InfoCF("discord", "TTS interrupted by user voice", nil)
+					}
+					c.ttsMu.Unlock()
+					interruptCount = 0
+				}
 			}
 
 			userID := c.voiceUserID(guildID, p.SSRC)
@@ -284,6 +413,14 @@ func (c *DiscordChannel) receiveVoice(vc *discordgo.VoiceConnection, guildID str
 			}
 
 			sequence++
+
+			if liveSess != nil {
+				if err := liveSess.PushOpus(uint16(p.Sequence), p.Timestamp, p.Opus); err != nil {
+					logger.DebugCF("voice-live", "PushOpus failed; falling back if disconnected", map[string]any{"error": err.Error()})
+				} else {
+					continue
+				}
+			}
 
 			chunk := bus.AudioChunk{
 				SessionID:  sessionID,
@@ -313,4 +450,87 @@ func (c *DiscordChannel) receiveVoice(vc *discordgo.VoiceConnection, guildID str
 			}
 		}
 	}
+}
+
+func (c *DiscordChannel) stopLiveSession(guildID string) {
+	c.voiceMu.Lock()
+	ls := c.liveSessions[guildID]
+	delete(c.liveSessions, guildID)
+	c.voiceMu.Unlock()
+	if ls != nil {
+		ls.Close()
+	}
+}
+
+func (c *DiscordChannel) tryStartGeminiLiveSession(vc *discordgo.VoiceConnection, guildID, chatID string) *live.Session {
+	apiKey := live.LoadGeminiAPIKey()
+	if apiKey == "" {
+		return nil
+	}
+
+	nick := c.botDisplayName(guildID)
+	sess := live.NewSession(live.SessionConfig{
+		VoiceConn: vc,
+		APIKey:    apiKey,
+		Model:     live.EffectiveModel(),
+		Voice:     live.EffectiveVoice(),
+		ActionExecutor: func(ctx context.Context, req, spokenSecret string) (string, error) {
+			c.statusMu.RLock()
+			execFn := c.liveActionExec
+			c.statusMu.RUnlock()
+			if execFn == nil {
+				return "", fmt.Errorf("agent action executor unavailable")
+			}
+			fullReq := strings.TrimSpace(req)
+			if strings.TrimSpace(spokenSecret) != "" {
+				fullReq = fmt.Sprintf("[VOICE PIN/OTP=%s]\n%s", strings.TrimSpace(spokenSecret), fullReq)
+			}
+			return execFn(ctx, chatID, "voice-owner", fullReq)
+		},
+		OnTranscript: func(role, text string) {
+			if chatID == "" || strings.TrimSpace(text) == "" {
+				return
+			}
+			safe := redactDiscordSecretEcho(live.RedactLiveSecrets(strings.TrimSpace(text)))
+			prefix := fmt.Sprintf("**[Stephen · Voice]:** %s", safe)
+			if role == "assistant" {
+				prefix = fmt.Sprintf("**[%s · Voice]:** %s", nick, safe)
+			}
+			outCtx := bus.NewOutboundContext("discord", chatID, "")
+			outCtx.Raw = map[string]string{"message_kind": "voice_transcript"}
+			_ = c.bus.PublishOutbound(c.ctx, bus.OutboundMessage{
+				Context: outCtx,
+				Content: prefix,
+			})
+		},
+		OnDisconnect: func(err error) {
+			if err != nil {
+				logger.WarnCF("voice-live", "Gemini Live disconnected; fallback ASR/TTS remains available", map[string]any{
+					"guild": guildID,
+					"error": err.Error(),
+				})
+			}
+		},
+	})
+
+	connCtx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
+	defer cancel()
+	if err := sess.Start(connCtx); err != nil {
+		logger.WarnCF("voice-live", "Failed to start Gemini Live session; falling back to Groq Whisper + Edge-TTS", map[string]any{
+			"guild": guildID,
+			"error": err.Error(),
+		})
+		sess.Close()
+		return nil
+	}
+
+	c.voiceMu.Lock()
+	if old := c.liveSessions[guildID]; old != nil {
+		old.Close()
+	}
+	c.liveSessions[guildID] = sess
+	c.voiceMu.Unlock()
+
+	_ = sess.Greet("Chào Stephen đúng 1 câu tiếng Việt ngắn gọn tự nhiên rằng JARVIS đã kết nối phòng thoại.")
+	return sess
 }
