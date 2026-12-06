@@ -97,6 +97,14 @@ func NewBM25SearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *BM25Sear
 	return &BM25SearchTool{registry: r, ttl: ttl, maxSearchResults: maxSearchResults}
 }
 
+// TTL returns the configured promotion lifetime for discovered hidden tools.
+func (t *BM25SearchTool) TTL() int {
+	if t == nil || t.ttl <= 0 {
+		return 25
+	}
+	return t.ttl
+}
+
 func (t *BM25SearchTool) Name() string {
 	return BM25SearchToolName
 }

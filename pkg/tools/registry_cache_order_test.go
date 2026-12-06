@@ -65,3 +65,34 @@ func TestToolRegistry_CacheStableAppendOnlyPromotion(t *testing.T) {
 		}
 	}
 }
+
+func TestToolRegistry_PromoteByPrefixesDeterministic(t *testing.T) {
+	r := NewToolRegistry()
+	r.Register(&cacheOrderDummyTool{name: "read_file", desc: "core read"})
+	r.RegisterHidden(&cacheOrderDummyTool{name: "mcp_jira_search", desc: "jira search"})
+	r.RegisterHidden(&cacheOrderDummyTool{name: "mcp_lark_read", desc: "lark read"})
+	r.RegisterHidden(&cacheOrderDummyTool{name: "mcp_wavelink_list", desc: "wavelink list"})
+
+	promoted := r.PromoteByPrefixes([]string{"mcp_lark_", "mcp_jira_"}, 4, 25)
+	if len(promoted) != 2 || promoted[0] != "mcp_jira_search" || promoted[1] != "mcp_lark_read" {
+		t.Fatalf("unexpected promoted order: %v", promoted)
+	}
+	defs := r.ToProviderDefs()
+	want := []string{"read_file", "mcp_jira_search", "mcp_lark_read"}
+	if len(defs) != len(want) {
+		t.Fatalf("len(defs) = %d, want %d", len(defs), len(want))
+	}
+	for i, w := range want {
+		if defs[i].Function.Name != w {
+			t.Fatalf("defs[%d] = %q, want %q", i, defs[i].Function.Name, w)
+		}
+	}
+	// Calling again while already active refreshes TTL without reordering.
+	r.PromoteByPrefixes([]string{"mcp_jira_"}, 4, 30)
+	defs = r.ToProviderDefs()
+	for i, w := range want {
+		if defs[i].Function.Name != w {
+			t.Fatalf("after refresh defs[%d] = %q, want %q", i, defs[i].Function.Name, w)
+		}
+	}
+}

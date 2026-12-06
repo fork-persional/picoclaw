@@ -159,6 +159,66 @@ func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 	)
 }
 
+// PromoteByPrefixes promotes hidden tools whose lowercase name contains any
+// given prefix/substring (up to maxTools, sorted deterministically) using the
+// append-only PromotedSeq ordering.
+func (r *ToolRegistry) PromoteByPrefixes(prefixes []string, maxTools int, ttl int) []string {
+	if len(prefixes) == 0 {
+		return nil
+	}
+	lowerPrefixes := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		if lp != "" {
+			lowerPrefixes = append(lowerPrefixes, lp)
+		}
+	}
+	if len(lowerPrefixes) == 0 {
+		return nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	matched := make([]string, 0, 8)
+	for name, entry := range r.tools {
+		if entry.IsCore {
+			continue
+		}
+		ln := strings.ToLower(name)
+		for _, p := range lowerPrefixes {
+			if strings.Contains(ln, p) {
+				matched = append(matched, name)
+				break
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+	sort.Strings(matched)
+	if maxTools > 0 && len(matched) > maxTools {
+		matched = matched[:maxTools]
+	}
+
+	if ttl <= 0 {
+		ttl = 25
+	}
+	for _, name := range matched {
+		entry := r.tools[name]
+		if entry.TTL <= 0 {
+			entry.PromotedSeq = r.promoteSeq.Add(1)
+		}
+		entry.TTL = ttl
+	}
+	logger.DebugCF(
+		"tools",
+		"PromoteByPrefixes completed",
+		map[string]any{"prefixes": lowerPrefixes, "promoted": matched, "ttl": ttl},
+	)
+	return matched
+}
+
 // TickTTL decreases TTL only for non-core tools
 func (r *ToolRegistry) TickTTL() {
 	r.mu.Lock()

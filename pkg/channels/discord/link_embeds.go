@@ -130,3 +130,53 @@ func scanURLTokenEnd(s string, start int) int {
 	}
 	return end
 }
+
+// stripDiscordUnicodeEmojis removes pictographic/emoji runes while preserving
+// Vietnamese diacritics, ASCII symbols, punctuation, and status tags ([OK]/[WARN]).
+func stripDiscordUnicodeEmojis(s string) string {
+	if s == "" {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	changed := false
+	for _, r := range s {
+		if isDiscordEmojiRune(r) {
+			changed = true
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	if !changed {
+		return s
+	}
+	// Collapse spaces left behind before punctuation or line endings without touching indentation.
+	lines := strings.Split(sb.String(), "\n")
+	for idx, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		for _, p := range []string{" .", " ,", " !", " ?", " :", " ;"} {
+			line = strings.ReplaceAll(line, p, p[1:])
+		}
+		for strings.Contains(line, "  ") && !strings.HasPrefix(line, " ") {
+			line = strings.ReplaceAll(line, "  ", " ")
+		}
+		lines[idx] = line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func isDiscordEmojiRune(r rune) bool {
+	if r == 0xFE0F || r == 0x200D || r == 0x231A || r == 0x231B {
+		return true
+	}
+	if r >= 0x23E9 && r <= 0x23FA {
+		return true
+	}
+	if r >= 0x2600 && r <= 0x27BF {
+		return true
+	}
+	if r >= 0x1F000 && r <= 0x1FAFF {
+		return true
+	}
+	return false
+}

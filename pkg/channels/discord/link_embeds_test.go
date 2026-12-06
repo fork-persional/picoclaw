@@ -66,3 +66,12 @@ func TestLimitDiscordLinkEmbeds(t *testing.T) {
 		})
 	}
 }
+
+func TestStripDiscordUnicodeEmojis(t *testing.T) {
+	in := "[OK] Đã đồng bộ xong! 😊 🚀 ✅\n- Trạng thái: Ổn định — không lỗi → xong."
+	want := "[OK] Đã đồng bộ xong!\n- Trạng thái: Ổn định — không lỗi → xong."
+	got := stripDiscordUnicodeEmojis(in)
+	if got != want {
+		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
+	}
+}

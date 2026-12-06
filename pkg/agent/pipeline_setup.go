@@ -4,8 +4,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -33,13 +35,21 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	}
 	ts.captureRestorePoint(history, summary)
 
-	ts.activeSkills = inferSlashReportSkills(ts.userMessage, ts.activeSkills)
+	if scopedHistory, clearSummary := scopeInteractiveHistory(ts, history); clearSummary {
+		history = scopedHistory
+		summary = ""
+	} else {
+		history = scopedHistory
+	}
+
+	ts.activeSkills = inferSlashReportSkills(ts.chatID, ts.userMessage, ts.activeSkills)
 	contextualSkills := ts.activeSkills
 	if ts.agent.ContextBuilder != nil {
 		contextualSkills = ts.agent.ContextBuilder.ResolveActiveSkillsForContext(ts.activeSkills)
 	}
 	ts.recordSkillContextSnapshot(skillContextTriggerInitialBuild, contextualSkills)
-	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, ts.userMessage, ts.media, cfg)
+	effectiveUserMsg := enrichUserMessageForIntent(ts.chatID, ts.userMessage)
+	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, effectiveUserMsg, ts.media, cfg)
 	initialPromptReq.ActiveSkills = append([]string(nil), contextualSkills...)
 	messages := ts.agent.ContextBuilder.BuildMessagesFromPrompt(initialPromptReq)
 	currentTurnStart := len(messages)
@@ -167,7 +177,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	return exec, nil
 }
 
-func inferSlashReportSkills(userMessage string, existing []string) []string {
+func inferSlashReportSkills(chatID, userMessage string, existing []string) []string {
 	trimmed := strings.ToLower(strings.TrimSpace(userMessage))
 	if trimmed == "" {
 		return existing
@@ -184,6 +194,9 @@ func inferSlashReportSkills(userMessage string, existing []string) []string {
 			break
 		}
 	}
+	if !matched && (isDailyReportIntent(chatID, trimmed) || isChannelReportRequest(chatID, trimmed)) {
+		matched = true
+	}
 	if !matched {
 		return existing
 	}
@@ -198,25 +211,180 @@ func inferSlashReportSkills(userMessage string, existing []string) []string {
 	return out
 }
 
+func isChannelReportRequest(chatID, lowerMsg string) bool {
+	chName := discordPolicyChannelName(chatID)
+	switch chName {
+	case "#daily-report", "#check-server", "#reivew-pr", "#wavelink", "#memostack", "#nodepilot", "#thong-bao":
+		return containsAnySubstr(lowerMsg, "báo cáo", "repot", "report", "thống kê", "stats", "trạng thái", "status", "danh sách", "liệt kê", "kiểm tra", "quota")
+	default:
+		return false
+	}
+}
+
+func isDailyReportIntent(chatID, lowerMsg string) bool {
+	if containsAnySubstr(lowerMsg, "/daily-report", "/morning", "/evening", "daily report", "báo cáo", "repot", "report", "bản tin", "tổng hợp hôm nay") {
+		return true
+	}
+	if discordPolicyChannelName(chatID) == "#daily-report" &&
+		containsAnySubstr(lowerMsg, "chiều nay", "sáng nay", "tối nay", "hôm nay", "tình hình") {
+		return true
+	}
+	return false
+}
+
+func isVersionQueryIntent(lowerMsg string) bool {
+	return containsAnySubstr(lowerMsg, "cập nhật mới nhất", "phiên bản mới nhất", "bản cập nhật mới nhất", "bản mới nhất", "version hiện tại")
+}
+
+func enrichUserMessageForIntent(chatID, userMessage string) string {
+	trimmed := strings.TrimSpace(userMessage)
+	if trimmed == "" {
+		return userMessage
+	}
+	lower := strings.ToLower(trimmed)
+	var notes []string
+	if isDailyReportIntent(chatID, lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống cho báo cáo ngày: BẮT BUỘC gọi ĐỒNG THỜI tất cả công cụ MCP liên quan đã mở khóa (thời tiết, Lark Base Học kỳ IV, Jira, thông số VPS + tunnels, 9Router quota, WaveLink/MemoStack) để tổng hợp đầy đủ các mục theo mẫu skills/fxz-reports/01-infra-daily.md; nếu nguồn nào trống/lỗi thì ghi rõ trạng thái của nguồn đó, không chỉ liệt kê riêng VPS.]")
+	}
+	if isVersionQueryIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read (và không nhầm lẫn sang quota 9Router hay phiên bản cũ trong tiêu đề tài liệu).]")
+	}
+	if len(notes) == 0 {
+		return userMessage
+	}
+	return userMessage + "\n\n" + strings.Join(notes, "\n")
+}
+
+func scopeInteractiveHistory(ts *turnState, history []providers.Message) ([]providers.Message, bool) {
+	if ts == nil || ts.channel != "discord" ||
+		isSilentBackgroundTurn(ts) ||
+		strings.EqualFold(strings.TrimSpace(ts.sessionKey), "heartbeat") {
+		return history, false
+	}
+	if len(history) == 0 {
+		return history, false
+	}
+	if !isFollowUpReference(ts) {
+		// Standalone fresh prompt: drop stale chat history and summary completely
+		// so old apologies/corrections never bleed into a new question.
+		return nil, true
+	}
+	const maxFollowUpMsgs = 4
+	start := 0
+	if len(history) > maxFollowUpMsgs {
+		start = len(history) - maxFollowUpMsgs
+	}
+	for start < len(history) && strings.EqualFold(history[start].Role, "tool") {
+		start++
+	}
+	if start >= len(history) {
+		return nil, true
+	}
+	return history[start:], true
+}
+
+func isFollowUpReference(ts *turnState) bool {
+	if ts == nil {
+		return false
+	}
+	if strings.TrimSpace(ts.opts.Dispatch.ReplyToMessageID()) != "" {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(ts.userMessage))
+	if lower == "" {
+		return false
+	}
+	return containsAnySubstr(
+		lower,
+		"như trên", "ở trên", "lúc nãy", "vừa nãy", "câu trước", "tin trước",
+		"chat cũ", "hỏi lại", "nhắc lại", "tiếp tục", "không phải", "ý tôi là",
+		"sửa lại", "cái đó", "nó bị", "lỗi đó", "chỗ đó", "chi tiết hơn",
+		"xem thêm", "vậy thì", "tại sao", "tại vì", "còn cái",
+	)
+}
+
+var (
+	discordPolicyCacheMu sync.RWMutex
+	discordPolicyCache   = make(map[string]map[string]string)
+)
+
+func discordPolicyChannelName(chatID string) string {
+	id := strings.TrimSpace(chatID)
+	if id == "" {
+		return ""
+	}
+	policyPath := strings.TrimSpace(os.Getenv("FXZ_DISCORD_POLICY_FILE"))
+	if policyPath == "" {
+		return ""
+	}
+	discordPolicyCacheMu.RLock()
+	cached := discordPolicyCache[policyPath]
+	discordPolicyCacheMu.RUnlock()
+	if cached != nil {
+		return strings.ToLower(strings.TrimSpace(cached[id]))
+	}
+
+	raw, err := os.ReadFile(policyPath)
+	if err != nil {
+		return ""
+	}
+	var parsed struct {
+		ProtectedChannels map[string]string `json:"protected_channels"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ""
+	}
+	discordPolicyCacheMu.Lock()
+	discordPolicyCache[policyPath] = parsed.ProtectedChannels
+	discordPolicyCacheMu.Unlock()
+	return strings.ToLower(strings.TrimSpace(parsed.ProtectedChannels[id]))
+}
+
 func prePromoteTurnTools(ts *turnState) {
 	if ts == nil || ts.agent == nil || ts.agent.Tools == nil ||
 		isSilentBackgroundTurn(ts) ||
 		strings.EqualFold(strings.TrimSpace(ts.sessionKey), "heartbeat") {
 		return
 	}
-	rawTool, ok := ts.agent.Tools.Get(tools.BM25SearchToolName)
-	if !ok {
-		return
+	ttl := 25
+	var bm25 *tools.BM25SearchTool
+	if rawTool, ok := ts.agent.Tools.Get(tools.BM25SearchToolName); ok {
+		if b, ok := rawTool.(*tools.BM25SearchTool); ok && b != nil {
+			bm25 = b
+			ttl = b.TTL()
+		}
 	}
-	bm25, ok := rawTool.(*tools.BM25SearchTool)
-	if !ok || bm25 == nil {
-		return
+
+	lower := strings.ToLower(strings.TrimSpace(ts.userMessage))
+	chName := discordPolicyChannelName(ts.chatID)
+
+	switch {
+	case isDailyReportIntent(ts.chatID, lower):
+		ts.agent.Tools.PromoteByPrefixes([]string{
+			"mcp_jira_", "mcp_lark_", "mcp_ecosystem_router_",
+			"mcp_ecosystem_wl_get_stats", "mcp_ecosystem_memo_list",
+			"weather", "mcp_jarvis_weather", "mcp_jarvis_vps_system_snapshot",
+		}, 14, ttl)
+	case chName == "#memostack" || containsAnySubstr(lower, "memostack", "note", "ghi chú", "thư mục", "folder", "/memo-"):
+		ts.agent.Tools.PromoteByPrefixes([]string{"mcp_ecosystem_memo_", "mcp_state_state_search_notes"}, 8, ttl)
+	case chName == "#wavelink" || containsAnySubstr(lower, "wavelink", "youtube", "playlist", "audio", "nhạc", "podcast", "/yt-list", "/wl-stats"):
+		ts.agent.Tools.PromoteByPrefixes([]string{"mcp_ecosystem_wl_", "mcp_ecosystem_yt_"}, 10, ttl)
+	case chName == "#thong-bao" || chName == "#check-server" || chName == "#khoi-dong-vps" || chName == "#nodepilot" ||
+		containsAnySubstr(lower, "cập nhật", "phiên bản", "version", "release", "bản mới", "deploy", "vps", "server", "quota", "9router", "/check-server", "/quota"):
+		ts.agent.Tools.PromoteByPrefixes([]string{
+			"mcp_jarvis_vps_file_read", "mcp_jarvis_vps_system_snapshot",
+			"mcp_ecosystem_router_", "mcp_ecosystem_np_",
+		}, 8, ttl)
+	case chName == "#reivew-pr" || containsAnySubstr(lower, "pr", "pull request", "/pr-review"):
+		ts.agent.Tools.PromoteByPrefixes([]string{"git_get_pr_metadata"}, 4, ttl)
 	}
-	query := buildPrePromoteQuery(ts.chatID, ts.userMessage)
-	if query == "" {
-		return
+
+	if bm25 != nil {
+		query := buildPrePromoteQuery(ts.chatID, ts.userMessage)
+		if query != "" {
+			bm25.PrePromote(query, 5, ttl)
+		}
 	}
-	bm25.PrePromote(query, 5, 0)
 }
 
 func buildPrePromoteQuery(chatID, userMessage string) string {

@@ -435,7 +435,7 @@ func (c *DiscordChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMes
 
 // EditMessage implements channels.MessageEditor.
 func (c *DiscordChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
-	content = limitDiscordLinkEmbeds(content, 1)
+	content = limitDiscordLinkEmbeds(stripDiscordUnicodeEmojis(content), 1)
 	_, err := c.session.ChannelMessageEdit(chatID, messageID, content, discordgo.WithContext(ctx))
 	return err
 }
@@ -556,7 +556,7 @@ func (c *DiscordChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bu
 }
 
 func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, replyToID string) (string, error) {
-	content = limitDiscordLinkEmbeds(content, 1)
+	content = limitDiscordLinkEmbeds(stripDiscordUnicodeEmojis(content), 1)
 	// Use the passed ctx for timeout control
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
