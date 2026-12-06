@@ -160,6 +160,38 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 	return formatDiscoveryResponse(t.registry, results, t.ttl)
 }
 
+// PrePromote runs a zero-LLM local BM25 lookup and unlocks matching hidden tools
+// immediately before Iteration 1, eliminating extra tool_search_tool_bm25 roundtrips.
+func (t *BM25SearchTool) PrePromote(query string, maxResults int, ttl int) []string {
+	if strings.TrimSpace(query) == "" || t == nil || t.registry == nil {
+		return nil
+	}
+	if maxResults <= 0 {
+		maxResults = t.maxSearchResults
+	}
+	if ttl <= 0 {
+		ttl = t.ttl
+	}
+	cached := t.getOrBuildEngine()
+	if cached == nil {
+		return nil
+	}
+	ranked := cached.engine.Search(query, maxResults)
+	if len(ranked) == 0 {
+		return nil
+	}
+	names := make([]string, len(ranked))
+	for i, r := range ranked {
+		names[i] = r.Document.Name
+	}
+	t.registry.PromoteTools(names, ttl)
+	logger.DebugCF("discovery", "Pre-promoted hidden tools", map[string]any{
+		"tools": names,
+		"ttl":   ttl,
+	})
+	return names
+}
+
 // ToolSearchResult represents the result returned to the LLM.
 // Parameters are omitted from the JSON response to save context tokens;
 // the LLM will see full schemas via ToProviderDefs after promotion.

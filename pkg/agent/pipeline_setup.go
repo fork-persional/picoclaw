@@ -4,10 +4,12 @@ package agent
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
 // SetupTurn extracts the one-time initialization phase, returning a
@@ -31,6 +33,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	}
 	ts.captureRestorePoint(history, summary)
 
+	ts.activeSkills = inferSlashReportSkills(ts.userMessage, ts.activeSkills)
 	contextualSkills := ts.activeSkills
 	if ts.agent.ContextBuilder != nil {
 		contextualSkills = ts.agent.ContextBuilder.ResolveActiveSkillsForContext(ts.activeSkills)
@@ -45,6 +48,8 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	}
 
 	messages = resolveMediaRefs(messages, p.MediaStore, maxMediaSize, currentTurnStart)
+
+	prePromoteTurnTools(ts)
 
 	if !ts.opts.NoHistory {
 		toolDefs := filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile)
@@ -160,4 +165,103 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.usedLight = usedLight
 
 	return exec, nil
+}
+
+func inferSlashReportSkills(userMessage string, existing []string) []string {
+	trimmed := strings.ToLower(strings.TrimSpace(userMessage))
+	if trimmed == "" {
+		return existing
+	}
+	slashReportPrefixes := []string{
+		"/check-server", "/weather", "/daily-report", "/morning", "/evening",
+		"/quota", "/jira", "/lark", "/pr-review", "/memory", "/reflect",
+		"/yt-list", "/wl-stats",
+	}
+	matched := false
+	for _, p := range slashReportPrefixes {
+		if trimmed == p || strings.HasPrefix(trimmed, p+" ") {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return existing
+	}
+	for _, s := range existing {
+		if strings.EqualFold(strings.TrimSpace(s), "fxz-reports") {
+			return existing
+		}
+	}
+	out := make([]string, 0, len(existing)+1)
+	out = append(out, existing...)
+	out = append(out, "fxz-reports")
+	return out
+}
+
+func prePromoteTurnTools(ts *turnState) {
+	if ts == nil || ts.agent == nil || ts.agent.Tools == nil ||
+		isSilentBackgroundTurn(ts) ||
+		strings.EqualFold(strings.TrimSpace(ts.sessionKey), "heartbeat") {
+		return
+	}
+	rawTool, ok := ts.agent.Tools.Get(tools.BM25SearchToolName)
+	if !ok {
+		return
+	}
+	bm25, ok := rawTool.(*tools.BM25SearchTool)
+	if !ok || bm25 == nil {
+		return
+	}
+	query := buildPrePromoteQuery(ts.chatID, ts.userMessage)
+	if query == "" {
+		return
+	}
+	bm25.PrePromote(query, 5, 0)
+}
+
+func buildPrePromoteQuery(chatID, userMessage string) string {
+	lower := strings.ToLower(strings.TrimSpace(userMessage))
+	var hints []string
+	if lower != "" {
+		hints = append(hints, userMessage)
+	}
+	wlChan := strings.TrimSpace(os.Getenv("DISCORD_WAVELINK_CHANNEL_ID"))
+	if (wlChan != "" && strings.TrimSpace(chatID) == wlChan) ||
+		containsAnySubstr(lower, "wavelink", "youtube", "playlist", "audio", "nhạc", "podcast", "/yt-list", "/wl-stats") {
+		hints = append(hints, "wavelink youtube playlist audio wl_list yt_sync")
+	}
+	if containsAnySubstr(lower, "nhớ", "quy tắc", "memory", "facts", "lưu", "quên", "sở thích", "/memory", "/reflect") {
+		hints = append(hints, "state memory facts pref")
+	}
+	if containsAnySubstr(lower, "vps", "server", "docker", "systemd", "service", "ram", "cpu", "disk", "log", "pin", "otp", "restart", "stop", "start", "/check-server") {
+		hints = append(hints, "vps system snapshot service pin otp")
+	}
+	if containsAnySubstr(lower, "9router", "quota", "provider", "oauth", "model", "combo", "/quota") {
+		hints = append(hints, "router provider quota oauth")
+	}
+	if containsAnySubstr(lower, "jira", "sprint", "ticket", "issue", "/jira") {
+		hints = append(hints, "jira")
+	}
+	if containsAnySubstr(lower, "lark", "wiki", "bitable", "bảng", "/lark") {
+		hints = append(hints, "lark")
+	}
+	if containsAnySubstr(lower, "memostack", "flashcard", "từ vựng") {
+		hints = append(hints, "memostack")
+	}
+	if containsAnySubstr(lower, "gmail", "email", "mail", "calendar", "lịch") {
+		hints = append(hints, "gmail calendar")
+	}
+	return strings.TrimSpace(strings.Join(hints, " "))
+}
+
+func containsAnySubstr(s string, subs ...string) bool {
+	if s == "" {
+		return false
+	}
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }

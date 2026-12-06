@@ -15,15 +15,17 @@ import (
 )
 
 type ToolEntry struct {
-	Tool   Tool
-	IsCore bool
-	TTL    int
+	Tool        Tool
+	IsCore      bool
+	TTL         int
+	PromotedSeq uint64
 }
 
 type ToolRegistry struct {
 	tools      map[string]*ToolEntry
 	mu         sync.RWMutex
 	version    atomic.Uint64 // incremented on Register/RegisterHidden for cache invalidation
+	promoteSeq atomic.Uint64 // monotonic sequence for append-only cache-stable hidden tool ordering
 	mediaStore media.MediaStore
 	allowlist  map[string]struct{}
 }
@@ -133,6 +135,8 @@ func (r *ToolRegistry) SetMediaStore(store media.MediaStore) {
 
 // PromoteTools atomically sets the TTL for multiple non-core tools.
 // This prevents a concurrent TickTTL from decrementing between promotions.
+// Newly promoted tools receive a monotonic PromotedSeq so they are appended
+// after existing tools, preserving the LLM prompt-cache prefix.
 func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -140,6 +144,9 @@ func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 	for _, name := range names {
 		if entry, exists := r.tools[name]; exists {
 			if !entry.IsCore {
+				if entry.TTL <= 0 {
+					entry.PromotedSeq = r.promoteSeq.Add(1)
+				}
 				entry.TTL = ttl
 				promoted++
 			}
@@ -159,6 +166,9 @@ func (r *ToolRegistry) TickTTL() {
 	for _, entry := range r.tools {
 		if !entry.IsCore && entry.TTL > 0 {
 			entry.TTL--
+			if entry.TTL == 0 {
+				entry.PromotedSeq = 0
+			}
 		}
 	}
 }
@@ -374,19 +384,38 @@ func (r *ToolRegistry) sortedToolNames() []string {
 	return names
 }
 
+// activeToolNamesLocked returns core tools sorted alphabetically first,
+// followed by active hidden tools (TTL > 0) ordered append-only by PromotedSeq.
+// This keeps the core tool definitions and earlier promoted tools at identical
+// array indices across iterations so LLM prefix caches stay intact.
+func (r *ToolRegistry) activeToolNamesLocked() []string {
+	core := make([]string, 0, len(r.tools))
+	promoted := make([]string, 0, 8)
+	for name, entry := range r.tools {
+		if entry.IsCore {
+			core = append(core, name)
+		} else if entry.TTL > 0 {
+			promoted = append(promoted, name)
+		}
+	}
+	sort.Strings(core)
+	sort.Slice(promoted, func(i, j int) bool {
+		ei, ej := r.tools[promoted[i]], r.tools[promoted[j]]
+		if ei.PromotedSeq != ej.PromotedSeq {
+			return ei.PromotedSeq < ej.PromotedSeq
+		}
+		return promoted[i] < promoted[j]
+	})
+	return append(core, promoted...)
+}
+
 func (r *ToolRegistry) GetDefinitions() []map[string]any {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	sorted := r.sortedToolNames()
-	definitions := make([]map[string]any, 0, len(sorted))
-	for _, name := range sorted {
-		entry := r.tools[name]
-
-		if !entry.IsCore && entry.TTL <= 0 {
-			continue
-		}
-
+	active := r.activeToolNamesLocked()
+	definitions := make([]map[string]any, 0, len(active))
+	for _, name := range active {
 		definitions = append(definitions, ToolToSchema(r.tools[name].Tool))
 	}
 	return definitions
@@ -398,14 +427,10 @@ func (r *ToolRegistry) ToProviderDefs() []providers.ToolDefinition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	sorted := r.sortedToolNames()
-	definitions := make([]providers.ToolDefinition, 0, len(sorted))
-	for _, name := range sorted {
+	active := r.activeToolNamesLocked()
+	definitions := make([]providers.ToolDefinition, 0, len(active))
+	for _, name := range active {
 		entry := r.tools[name]
-
-		if !entry.IsCore && entry.TTL <= 0 {
-			continue
-		}
 
 		schema := ToolToSchema(entry.Tool)
 
@@ -477,6 +502,7 @@ func (r *ToolRegistry) Clone() *ToolRegistry {
 		tools:      make(map[string]*ToolEntry, len(r.tools)),
 		mediaStore: r.mediaStore,
 	}
+	clone.promoteSeq.Store(r.promoteSeq.Load())
 	if r.allowlist != nil {
 		clone.allowlist = make(map[string]struct{}, len(r.allowlist))
 		for name := range r.allowlist {
@@ -485,9 +511,10 @@ func (r *ToolRegistry) Clone() *ToolRegistry {
 	}
 	for name, entry := range r.tools {
 		clone.tools[name] = &ToolEntry{
-			Tool:   entry.Tool,
-			IsCore: entry.IsCore,
-			TTL:    entry.TTL,
+			Tool:        entry.Tool,
+			IsCore:      entry.IsCore,
+			TTL:         entry.TTL,
+			PromotedSeq: entry.PromotedSeq,
 		}
 	}
 	return clone
@@ -506,14 +533,10 @@ func (r *ToolRegistry) GetSummaries() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	sorted := r.sortedToolNames()
-	summaries := make([]string, 0, len(sorted))
-	for _, name := range sorted {
+	active := r.activeToolNamesLocked()
+	summaries := make([]string, 0, len(active))
+	for _, name := range active {
 		entry := r.tools[name]
-
-		if !entry.IsCore && entry.TTL <= 0 {
-			continue
-		}
 
 		summaries = append(
 			summaries,
@@ -529,15 +552,10 @@ func (r *ToolRegistry) GetAll() []Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	sorted := r.sortedToolNames()
-	tools := make([]Tool, 0, len(sorted))
-	for _, name := range sorted {
-		entry := r.tools[name]
-
-		// Include core tools and non-core tools with active TTL
-		if entry.IsCore || entry.TTL > 0 {
-			tools = append(tools, entry.Tool)
-		}
+	active := r.activeToolNamesLocked()
+	tools := make([]Tool, 0, len(active))
+	for _, name := range active {
+		tools = append(tools, r.tools[name].Tool)
 	}
 	return tools
 }

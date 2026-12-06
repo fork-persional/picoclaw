@@ -126,6 +126,21 @@ func (p *Pipeline) ExecuteTools(
 		exec.seenToolCalls = make(map[string]int)
 	}
 
+	var preExecResults []*tools.ToolResult
+	var preExecDurations []time.Duration
+	if len(normalizedToolCalls) >= 2 && al.hooks == nil {
+		allParallelSafe := true
+		for _, tc := range normalizedToolCalls {
+			if !isParallelSafeReadOnlyTool(tc.Name) || !turnProfileToolAllowed(ts.profile, tc.Name) {
+				allParallelSafe = false
+				break
+			}
+		}
+		if allParallelSafe {
+			preExecResults, preExecDurations = p.executeReadOnlyToolsParallel(turnCtx, ts, normalizedToolCalls, 4)
+		}
+	}
+
 toolLoop:
 	for i, tc := range normalizedToolCalls {
 		if ts.hardAbortRequested() {
@@ -557,29 +572,24 @@ toolLoop:
 			})
 		}
 
-		toolStart := time.Now()
-		execCtx := tools.WithToolInboundContext(
-			turnCtx,
-			ts.channel,
-			ts.chatID,
-			ts.opts.Dispatch.MessageID(),
-			ts.opts.Dispatch.ReplyToMessageID(),
-		)
-		execCtx = tools.WithToolSessionContext(
-			execCtx,
-			ts.agent.ID,
-			ts.sessionKey,
-			ts.opts.Dispatch.SessionScope,
-		)
-		toolResult := ts.agent.Tools.ExecuteWithContext(
-			execCtx,
-			toolName,
-			toolArgs,
-			ts.channel,
-			ts.chatID,
-			asyncCallback,
-		)
-		toolDuration := time.Since(toolStart)
+		var toolResult *tools.ToolResult
+		var toolDuration time.Duration
+		if preExecResults != nil && i < len(preExecResults) && preExecResults[i] != nil {
+			toolResult = preExecResults[i]
+			toolDuration = preExecDurations[i]
+		} else {
+			toolStart := time.Now()
+			execCtx := buildToolExecContext(turnCtx, ts)
+			toolResult = ts.agent.Tools.ExecuteWithContext(
+				execCtx,
+				toolName,
+				toolArgs,
+				ts.channel,
+				ts.chatID,
+				asyncCallback,
+			)
+			toolDuration = time.Since(toolStart)
+		}
 
 		if ts.hardAbortRequested() {
 			exec.abortedByHardAbort = true
