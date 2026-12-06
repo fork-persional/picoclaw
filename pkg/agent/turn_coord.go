@@ -94,8 +94,10 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 	pendingMessages := exec.pendingMessages
 	maxMediaSize := pipeline.Cfg.Agents.Defaults.GetMaxMediaSize()
 	finalContent := exec.finalContent
+	exec.effectiveMaxIterations = ts.agent.MaxIterations
 
-	for ts.currentIteration() < ts.agent.MaxIterations || len(exec.pendingMessages) > 0 || func() bool {
+turnLoop:
+	for ts.currentIteration() < exec.effectiveMaxIterations || len(exec.pendingMessages) > 0 || func() bool {
 		graceful, _ := ts.gracefulInterruptRequested()
 		return graceful
 	}() {
@@ -193,7 +195,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			map[string]any{
 				"agent_id":  ts.agent.ID,
 				"iteration": iteration,
-				"max":       ts.agent.MaxIterations,
+				"max":       exec.effectiveMaxIterations,
 			})
 
 		// Execute LLM call via Pipeline
@@ -238,6 +240,49 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 				// Re-read exec.messages since ExecuteTools may have updated it
 				// (added tool results/skipped messages) before returning ControlContinue
 				messages = exec.messages
+				if exec.lastIterMadeProgress {
+					exec.consecutiveNonProgress = 0
+				} else {
+					exec.consecutiveNonProgress++
+				}
+				if exec.consecutiveNonProgress >= 3 {
+					logger.WarnCF("agent", "Breaking unproductive tool loop; forcing final synthesis", map[string]any{
+						"agent_id":                 ts.agent.ID,
+						"iteration":                iteration,
+						"consecutive_non_progress": exec.consecutiveNonProgress,
+					})
+					break turnLoop
+				}
+				if exec.lastIterMadeProgress && ts.currentIteration() >= exec.effectiveMaxIterations && ts.agent.AdaptiveIterationPool && exec.effectiveMaxIterations > 0 {
+					step := ts.agent.AdaptiveIterationStep
+					if step <= 0 {
+						step = 5
+					}
+					capVal := ts.agent.MaxToolIterationsCap
+					if capVal <= 0 {
+						capVal = max(ts.agent.MaxIterations*2, ts.agent.MaxIterations+15)
+						if capVal > 40 {
+							capVal = 40
+						}
+					}
+					if exec.effectiveMaxIterations < capVal {
+						oldMax := exec.effectiveMaxIterations
+						newMax := oldMax + step
+						if newMax > capVal {
+							newMax = capVal
+						}
+						exec.effectiveMaxIterations = newMax
+						exec.poolExpansions++
+						logger.InfoCF("agent", "Auto-expanded tool iteration pool", map[string]any{
+							"agent_id":   ts.agent.ID,
+							"iteration":  iteration,
+							"old_max":    oldMax,
+							"new_max":    newMax,
+							"cap":        capVal,
+							"expansions": exec.poolExpansions,
+						})
+					}
+				}
 				continue
 			case ToolControlBreak:
 				// Hard abort: delegate to abortTurn (sets TurnEndStatusAborted)
@@ -270,8 +315,22 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 		return al.abortTurn(ts)
 	}
 
+	if finalContent == "" && !exec.silentSuppressed && !ts.hardAbortRequested() &&
+		((ts.currentIteration() >= exec.effectiveMaxIterations && exec.effectiveMaxIterations > 0) || exec.consecutiveNonProgress >= 3) {
+		exec.synthesisTerminal = true
+		synthIter := ts.currentIteration() + 1
+		ts.setIteration(synthIter)
+		exec.messages = messages
+		if ctrl, synthErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, synthIter); synthErr == nil && ctrl == ControlBreak && strings.TrimSpace(exec.finalContent) != "" {
+			finalContent = exec.finalContent
+		} else if exec.abortedByHardAbort {
+			turnStatus = TurnEndStatusAborted
+			return al.abortTurn(ts)
+		}
+	}
+
 	if finalContent == "" && !exec.silentSuppressed {
-		if ts.currentIteration() >= ts.agent.MaxIterations && ts.agent.MaxIterations > 0 {
+		if (ts.currentIteration() >= exec.effectiveMaxIterations && exec.effectiveMaxIterations > 0) || exec.consecutiveNonProgress >= 3 {
 			finalContent = toolLimitResponse
 		} else {
 			finalContent = ts.opts.DefaultResponse

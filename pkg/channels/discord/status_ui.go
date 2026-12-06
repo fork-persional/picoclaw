@@ -17,7 +17,6 @@ import (
 const (
 	statusEmbedColor   = 0x4F46E5 // Indigo accent per HSCC / FXZ design standard
 	statusEditThrottle = 1200 * time.Millisecond
-	statusMaxEditRunes = 1950
 	defaultBotLabel    = "Chronos"
 )
 
@@ -26,6 +25,7 @@ type chatStatusState struct {
 	turnID       string
 	messageID    string
 	guildID      string
+	replyToMsgID string
 	lastStage    string
 	lastSentAt   time.Time
 	finalized    bool
@@ -284,23 +284,23 @@ func (c *DiscordChannel) onRuntimeEvent(ctx context.Context, evt runtimeevents.E
 
 	switch evt.Kind {
 	case runtimeevents.KindAgentTurnStart:
-		c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, "turn_start",
+		c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, strings.TrimSpace(evt.Scope.MessageID), "turn_start",
 			fmt.Sprintf("%s đang suy nghĩ...", nick),
 			"Đang tiếp nhận và phân tích yêu cầu.",
 			true)
 	case runtimeevents.KindAgentToolExecStart:
 		title, desc := friendlyToolPhase(nick, p.Tool)
-		c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, "tool:"+p.Tool, title, desc, false)
+		c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, "", "tool:"+p.Tool, title, desc, false)
 	case runtimeevents.KindAgentLLMRequest:
 		if iter >= 2 {
-			c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, fmt.Sprintf("synth:%d", iter),
+			c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, "", fmt.Sprintf("synth:%d", iter),
 				fmt.Sprintf("%s đang tổng hợp thông tin...", nick),
 				"Đang xâu chuỗi kết quả từ các công cụ đã chạy.",
 				false)
 		}
 	case runtimeevents.KindAgentLLMResponse:
 		if p.ToolCalls == 0 && p.ContentLen > 0 {
-			c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, "reply",
+			c.upsertStatusEmbed(ctx, chatID, guildID, evt.Scope.TurnID, "", "reply",
 				fmt.Sprintf("%s đang phản hồi...", nick),
 				"Đang hoàn thiện câu trả lời.",
 				false)
@@ -322,7 +322,7 @@ func (c *DiscordChannel) getOrCreateChatStatus(chatID string) *chatStatusState {
 	return st
 }
 
-func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID, turnID, stageKey, title, desc string, isTurnStart bool) {
+func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID, turnID, replyToMsgID, stageKey, title, desc string, isTurnStart bool) {
 	st := c.getOrCreateChatStatus(chatID)
 	st.mu.Lock()
 	if isTurnStart && st.turnID != turnID {
@@ -335,9 +335,12 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 		}
 		st.turnID = turnID
 		st.messageID = ""
+		st.replyToMsgID = replyToMsgID
 		st.finalized = false
 		st.lastStage = ""
 		st.lastSentAt = time.Time{}
+	} else if replyToMsgID != "" && st.replyToMsgID == "" {
+		st.replyToMsgID = replyToMsgID
 	}
 	if st.finalized {
 		st.mu.Unlock()
@@ -373,6 +376,7 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 	if existingID == "" {
 		msg, err := c.session.ChannelMessageSendComplex(chatID, &discordgo.MessageSend{
 			Embeds: []*discordgo.MessageEmbed{embed},
+			Flags:  discordgo.MessageFlagsSuppressNotifications,
 		}, discordgo.WithContext(opCtx))
 		if err != nil {
 			return
@@ -425,14 +429,15 @@ func (c *DiscordChannel) scheduleStatusCleanup(chatID, turnID string) {
 	})
 }
 
-// finalizeStatusMessage replaces the Indigo status embed with the final plain-text answer
-// (clearing Embeds completely) when length fits Discord's single-message limit.
-func (c *DiscordChannel) finalizeStatusMessage(ctx context.Context, chatID, finalContent string) (string, bool) {
+// dismissStatusMessage deletes the temporary status embed so the final response can be sent
+// as a brand-new Discord message (advancing last_message_id so unread indicators & notifications trigger).
+// It returns and consumes the inbound message ID once for reply-mention linking.
+func (c *DiscordChannel) dismissStatusMessage(ctx context.Context, chatID string) string {
 	c.statusMu.RLock()
 	st, ok := c.statusStates[chatID]
 	c.statusMu.RUnlock()
 	if !ok {
-		return "", false
+		return ""
 	}
 
 	st.mu.Lock()
@@ -441,26 +446,20 @@ func (c *DiscordChannel) finalizeStatusMessage(ctx context.Context, chatID, fina
 		st.cleanupTimer = nil
 	}
 	msgID := st.messageID
+	replyTo := st.replyToMsgID
 	alreadyFinal := st.finalized
 	st.messageID = ""
+	st.replyToMsgID = ""
 	st.finalized = true
 	st.mu.Unlock()
 
-	if alreadyFinal || msgID == "" || c.session == nil {
-		return "", false
+	if alreadyFinal {
+		return ""
 	}
-
-	if len([]rune(finalContent)) <= statusMaxEditRunes {
-		editCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	if msgID != "" && c.session != nil {
+		delCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		edit := discordgo.NewMessageEdit(chatID, msgID).
-			SetContent(finalContent).
-			SetEmbeds([]*discordgo.MessageEmbed{})
-		if _, err := c.session.ChannelMessageEditComplex(edit, discordgo.WithContext(editCtx)); err == nil {
-			return msgID, true
-		}
+		_ = c.session.ChannelMessageDelete(chatID, msgID, discordgo.WithContext(delCtx))
 	}
-
-	_ = c.session.ChannelMessageDelete(chatID, msgID)
-	return "", false
+	return replyTo
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -1123,5 +1124,167 @@ func TestTurnState_SkillContextSnapshotsTrackLatestSuccessfulPath(t *testing.T) 
 	}
 	if snapshots[1].Sequence != 2 || snapshots[1].Trigger != skillContextTriggerContextRetryRebuild {
 		t.Fatalf("snapshots[1] = %+v, want sequence=2 trigger=%q", snapshots[1], skillContextTriggerContextRetryRebuild)
+	}
+}
+
+type adaptiveLoopTestProvider struct {
+	mu          sync.Mutex
+	calls       int
+	seenNoTools bool
+	mode        string // "expand", "cap", or "repeat"
+}
+
+func (p *adaptiveLoopTestProvider) Chat(
+	ctx context.Context,
+	messages []providers.Message,
+	tools []providers.ToolDefinition,
+	model string,
+	opts map[string]any,
+) (*providers.LLMResponse, error) {
+	p.mu.Lock()
+	p.calls++
+	idx := p.calls
+	p.mu.Unlock()
+
+	if len(tools) == 0 {
+		p.mu.Lock()
+		p.seenNoTools = true
+		p.mu.Unlock()
+		switch p.mode {
+		case "cap":
+			return &providers.LLMResponse{Content: "synthesized summary", FinishReason: "stop"}, nil
+		case "repeat":
+			return &providers.LLMResponse{Content: "stopped loop summary", FinishReason: "stop"}, nil
+		default:
+			return &providers.LLMResponse{Content: "unexpected no-tools", FinishReason: "stop"}, nil
+		}
+	}
+
+	switch p.mode {
+	case "expand":
+		if idx <= 3 {
+			return &providers.LLMResponse{
+				ToolCalls: []providers.ToolCall{{
+					ID:        fmt.Sprintf("call_%d", idx),
+					Name:      "tool_limit_test_tool",
+					Arguments: map[string]any{"value": fmt.Sprintf("v%d", idx)},
+				}},
+				FinishReason: "tool_calls",
+			}, nil
+		}
+		return &providers.LLMResponse{
+			Content:      "completed after expansion",
+			FinishReason: "stop",
+		}, nil
+	case "cap":
+		return &providers.LLMResponse{
+			ToolCalls: []providers.ToolCall{{
+				ID:        fmt.Sprintf("call_%d", idx),
+				Name:      "tool_limit_test_tool",
+				Arguments: map[string]any{"value": fmt.Sprintf("v%d", idx)},
+			}},
+			FinishReason: "tool_calls",
+		}, nil
+	case "repeat":
+		return &providers.LLMResponse{
+			ToolCalls: []providers.ToolCall{{
+				ID:        fmt.Sprintf("call_%d", idx),
+				Name:      "tool_limit_test_tool",
+				Arguments: map[string]any{"value": "same"},
+			}},
+			FinishReason: "tool_calls",
+		}, nil
+	}
+	return &providers.LLMResponse{Content: "done", FinishReason: "stop"}, nil
+}
+
+func (p *adaptiveLoopTestProvider) GetDefaultModel() string { return "adaptive-test-model" }
+
+func TestRunTurn_AdaptivePoolExpandsOnProgress(t *testing.T) {
+	provider := &adaptiveLoopTestProvider{mode: "expand"}
+	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
+	defer cleanup()
+
+	agent.Tools.Register(&toolLimitTestTool{})
+	agent.MaxIterations = 2
+	agent.AdaptiveIterationPool = true
+	agent.AdaptiveIterationStep = 2
+	agent.MaxToolIterationsCap = 6
+
+	pipeline := NewPipeline(al)
+	ts := newTurnState(agent, makeTestProcessOpts("test-adaptive-expand"), turnEventScope{
+		turnID:  "turn-adaptive-expand",
+		context: newTurnContext(nil, nil, nil),
+	})
+
+	result, err := al.runTurn(context.Background(), ts, pipeline)
+	if err != nil {
+		t.Fatalf("runTurn failed: %v", err)
+	}
+	if result.status != TurnEndStatusCompleted {
+		t.Fatalf("status = %v, want Completed", result.status)
+	}
+	if result.finalContent != "completed after expansion" {
+		t.Fatalf("finalContent = %q, want %q", result.finalContent, "completed after expansion")
+	}
+	if provider.calls != 4 {
+		t.Fatalf("provider calls = %d, want 4", provider.calls)
+	}
+}
+
+func TestRunTurn_GracefulSynthesisOnCap(t *testing.T) {
+	provider := &adaptiveLoopTestProvider{mode: "cap"}
+	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
+	defer cleanup()
+
+	agent.Tools.Register(&toolLimitTestTool{})
+	agent.MaxIterations = 2
+	agent.AdaptiveIterationPool = false
+
+	pipeline := NewPipeline(al)
+	ts := newTurnState(agent, makeTestProcessOpts("test-graceful-cap"), turnEventScope{
+		turnID:  "turn-graceful-cap",
+		context: newTurnContext(nil, nil, nil),
+	})
+
+	result, err := al.runTurn(context.Background(), ts, pipeline)
+	if err != nil {
+		t.Fatalf("runTurn failed: %v", err)
+	}
+	if result.finalContent != "synthesized summary" {
+		t.Fatalf("finalContent = %q, want %q", result.finalContent, "synthesized summary")
+	}
+	if !provider.seenNoTools {
+		t.Fatal("expected synthesis call with tools=nil")
+	}
+}
+
+func TestRunTurn_DuplicateLoopGuardForcesSynthesis(t *testing.T) {
+	provider := &adaptiveLoopTestProvider{mode: "repeat"}
+	al, agent, cleanup := newTurnCoordTestLoop(t, provider)
+	defer cleanup()
+
+	agent.Tools.Register(&toolLimitTestTool{})
+	agent.MaxIterations = 10
+	agent.AdaptiveIterationPool = true
+
+	pipeline := NewPipeline(al)
+	ts := newTurnState(agent, makeTestProcessOpts("test-duplicate-loop"), turnEventScope{
+		turnID:  "turn-duplicate-loop",
+		context: newTurnContext(nil, nil, nil),
+	})
+
+	result, err := al.runTurn(context.Background(), ts, pipeline)
+	if err != nil {
+		t.Fatalf("runTurn failed: %v", err)
+	}
+	if result.finalContent != "stopped loop summary" {
+		t.Fatalf("finalContent = %q, want %q", result.finalContent, "stopped loop summary")
+	}
+	if !provider.seenNoTools {
+		t.Fatal("expected forced synthesis call with tools=nil")
+	}
+	if provider.calls > 5 {
+		t.Fatalf("expected loop breaker well before 10 iterations, got %d calls", provider.calls)
 	}
 }

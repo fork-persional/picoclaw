@@ -121,6 +121,10 @@ func (p *Pipeline) ExecuteTools(
 	ts.setPhase(TurnPhaseTools)
 	messages := exec.messages
 	handledAttachments := make([]providers.Attachment, 0)
+	exec.lastIterMadeProgress = false
+	if exec.seenToolCalls == nil {
+		exec.seenToolCalls = make(map[string]int)
+	}
 
 toolLoop:
 	for i, tc := range normalizedToolCalls {
@@ -614,6 +618,12 @@ toolLoop:
 		if toolResult == nil {
 			toolResult = tools.ErrorResult("hook returned nil tool result")
 		}
+
+		sig := toolName + ":" + string(argsJSON)
+		if exec.seenToolCalls[sig] == 0 && !toolResult.IsError {
+			exec.lastIterMadeProgress = true
+		}
+		exec.seenToolCalls[sig]++
 
 		if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
 			parts := make([]bus.MediaPart, 0, len(toolResult.Media))

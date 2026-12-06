@@ -255,18 +255,16 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	if !isToolFeedback {
 		content = redactDiscordSecretEcho(content)
 	}
+	replyToID := strings.TrimSpace(msg.ReplyToMessageID)
 	if !isToolFeedback && !isVoiceTranscript {
-		if msgID, ok := c.finalizeStatusMessage(ctx, channelID, content); ok {
-			if hasTrackedMsg {
-				c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
-			}
-			return []string{msgID}, nil
+		if statusReplyTo := c.dismissStatusMessage(ctx, channelID); replyToID == "" {
+			replyToID = statusReplyTo
 		}
 	}
 	if isToolFeedback {
 		content = channels.InitialAnimatedToolFeedbackContent(msg.Content)
 	}
-	msgID, err := c.sendChunk(ctx, channelID, content, msg.ReplyToMessageID)
+	msgID, err := c.sendChunk(ctx, channelID, content, replyToID)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +570,7 @@ func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, repl
 			err error
 		)
 
-		// If we have an ID, we send the message as "Reply"
+		// If we have an ID, we send the message as "Reply" with RepliedUser allowed so Discord lights up / pings.
 		if replyToID != "" {
 			msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
 				Content: content,
@@ -580,7 +578,14 @@ func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, repl
 					MessageID: replyToID,
 					ChannelID: channelID,
 				},
+				AllowedMentions: &discordgo.MessageAllowedMentions{
+					RepliedUser: true,
+				},
 			})
+			if err != nil {
+				// Fall back to plain message if referenced message was deleted.
+				msg, err = c.session.ChannelMessageSend(channelID, content)
+			}
 		} else {
 			// Otherwise, we send a normal message
 			msg, err = c.session.ChannelMessageSend(channelID, content)
