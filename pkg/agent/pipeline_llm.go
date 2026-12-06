@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -251,7 +252,19 @@ func (p *Pipeline) CallLLM(
 			candidateThinking := thinkingSettingsFromModelConfig(candidateCfg)
 			applyThinkingOption(callOpts, candidateProvider, candidateThinking, true, ts.agent.ID)
 			exec.suppressReasoning = shouldSuppressReasoningFor(candidateThinking)
-			return candidateProvider.Chat(ctx, messagesForCall, candidateTools, candidate.Model, callOpts)
+			resp, chatErr := candidateProvider.Chat(ctx, messagesForCall, candidateTools, candidate.Model, callOpts)
+			if chatErr == nil && resp != nil && !isSilentBackgroundTurn(ts) &&
+				strings.TrimSpace(resp.Content) == "" && len(resp.ToolCalls) == 0 &&
+				(exec.suppressReasoning || (strings.TrimSpace(resp.ReasoningContent) == "" && strings.TrimSpace(resp.Reasoning) == "")) {
+				return nil, &providers.FailoverError{
+					Reason:   providers.FailoverOverloaded,
+					Provider: candidate.Provider,
+					Model:    candidate.Model,
+					Status:   http.StatusBadGateway,
+					Wrapped:  fmt.Errorf("empty response from model %s (finish_reason=%s)", candidate.Model, resp.FinishReason),
+				}
+			}
+			return resp, chatErr
 		}
 
 		if len(exec.activeCandidates) > 1 && p.Fallback != nil {
@@ -615,8 +628,12 @@ func (p *Pipeline) CallLLM(
 	// No-tool-call path: steering check and direct response
 	if len(exec.response.ToolCalls) == 0 || exec.gracefulTerminal {
 		responseContent := exec.response.Content
-		if responseContent == "" && exec.response.ReasoningContent != "" && ts.channel != "pico" {
-			responseContent = exec.response.ReasoningContent
+		if responseContent == "" && ts.channel != "pico" && !exec.suppressReasoning {
+			if exec.response.ReasoningContent != "" {
+				responseContent = exec.response.ReasoningContent
+			} else if exec.response.Reasoning != "" {
+				responseContent = exec.response.Reasoning
+			}
 		}
 		trimmed := strings.TrimSpace(responseContent)
 		if isSilentSentinelResponse(trimmed) || (trimmed == "" && isSilentBackgroundTurn(ts)) {
@@ -631,7 +648,7 @@ func (p *Pipeline) CallLLM(
 				})
 			return ControlBreak, nil
 		}
-		if trimmed == "" && !exec.gracefulTerminal && !exec.synthesisTerminal && exec.streamingPublisher == nil && exec.emptyResponseRetries < 1 && iteration < ts.agent.MaxIterations {
+		if trimmed == "" && !exec.gracefulTerminal && !exec.synthesisTerminal && exec.streamingPublisher == nil && exec.emptyResponseRetries < 2 && iteration < ts.agent.MaxIterations {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			exec.emptyResponseRetries++
 			logger.WarnCF("agent", "LLM returned empty response on interactive turn; retrying once",
