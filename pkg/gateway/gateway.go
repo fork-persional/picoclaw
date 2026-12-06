@@ -501,6 +501,19 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error starting channels: %w", err)
 	}
 
+	if dch, ok := runningServices.ChannelManager.GetChannel("discord"); ok {
+		if statusCapable, ok := dch.(interface{ AttachRuntimeEvents(runtimeevents.Bus) }); ok {
+			statusCapable.AttachRuntimeEvents(agentLoop.RuntimeEventBus())
+		}
+		if liveCapable, ok := dch.(interface {
+			AttachLiveActionExecutor(func(context.Context, string, string, string) (string, error))
+		}); ok {
+			liveCapable.AttachLiveActionExecutor(func(ctx context.Context, chatID, _ string, req string) (string, error) {
+				return agentLoop.ProcessDirectWithChannel(ctx, req, "voice:"+chatID, "discord", chatID)
+			})
+		}
+	}
+
 	logChannelVoiceCapabilities(runningServices.ChannelManager, transcriber != nil, ttsAvailable)
 
 	if transcriber != nil {

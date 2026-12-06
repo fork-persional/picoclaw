@@ -20,7 +20,7 @@ type AudioModelTranscriber struct {
 }
 
 const (
-	defaultTranscriptionPrompt = "Transcribe this audio."
+	defaultTranscriptionPrompt = "Transcribe this audio accurately in its original language (Vietnamese or English). Output ONLY the spoken transcript with no extra commentary."
 )
 
 func NewAudioModelTranscriber(modelCfg *config.ModelConfig) *AudioModelTranscriber {

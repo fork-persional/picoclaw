@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -172,7 +173,7 @@ func (a *Agent) checkSilence(ctx context.Context) {
 		last := acc.lastAudioAt
 		acc.mu.Unlock()
 
-		if now.Sub(last) > 1500*time.Millisecond {
+		if now.Sub(last) > 950*time.Millisecond {
 			acc.Close()
 			delete(a.sessions, key)
 			finished = append(finished, acc)
@@ -206,17 +207,31 @@ func (a *Agent) processUtterance(ctx context.Context, acc *speechAccumulator) {
 		return
 	}
 
-	logger.InfoCF("voice-agent", "Transcription result", map[string]any{"text": res.Text, "duration": res.Duration})
+	safeTranscript := redactSpokenSecrets(res.Text)
+	logger.InfoCF("voice-agent", "Transcription result", map[string]any{"text": safeTranscript, "duration": res.Duration})
 
 	channelType := acc.channel
 	if channelType == "" {
 		channelType = "discord" // fallback for legacy chunks
 	}
 
+	// Mirror user's spoken utterance into the sibling #jarvis-transcript channel (secrets masked, TTS skipped).
+	if acc.chatID != "" {
+		outCtx := bus.NewOutboundContext(channelType, acc.chatID, "")
+		outCtx.Raw = map[string]string{
+			"message_kind": "voice_transcript",
+		}
+		_ = a.bus.PublishOutbound(ctx, bus.OutboundMessage{
+			Context: outCtx,
+			Content: fmt.Sprintf("**[Stephen · Voice]:** %s", safeTranscript),
+		})
+	}
+
 	text := strings.ToLower(strings.TrimSpace(res.Text))
 	if strings.Contains(text, "leave the voice channel") || strings.Contains(text, "leave voice") ||
 		strings.Contains(text, "disconnect voice") || strings.Contains(text, "leave the channel") ||
-		strings.Contains(text, "leave channel") {
+		strings.Contains(text, "leave channel") || strings.Contains(text, "rời kênh voice") ||
+		strings.Contains(text, "ngắt kết nối voice") || strings.Contains(text, "tạm biệt jarvis") {
 		logger.InfoCF("voice-agent", "Voice command triggered: leave", nil)
 		if err := a.bus.PublishVoiceControl(ctx, bus.VoiceControl{
 			SessionID: acc.sessionID,
@@ -227,14 +242,14 @@ func (a *Agent) processUtterance(ctx context.Context, acc *speechAccumulator) {
 		}
 		if err := a.bus.PublishOutbound(ctx, bus.OutboundMessage{
 			Context: bus.NewOutboundContext(channelType, acc.chatID, ""),
-			Content: "Goodbye! Leaving the voice channel.",
+			Content: "Tạm biệt Stephen, JARVIS đang rời khỏi kênh thoại.",
 		}); err != nil {
 			logger.ErrorCF("voice-agent", "Failed to publish goodbye message", map[string]any{"error": err})
 		}
 		return
 	}
 
-	oralPrompt := "\n\n[SYSTEM]: The user just spoke this to you over voice chat. Please reply in a highly concise, conversational, oral style suitable for text-to-speech. Do not use markdown, emojis, asterisks, or code blocks. Speak naturally."
+	oralPrompt := "\n\n[SYSTEM VOICE REALTIME]: Stephen vừa nói câu trên trực tiếp qua kênh thoại jarvis-voice. Trả lời bằng tiếng Việt thật tự nhiên, súc tích như JARVIS (không markdown/code/emoji để đọc TTS mượt). Nếu Stephen đọc mã PIN 6 số (dạng số hoặc chữ như 'ba một không...') hoặc mã OTP Gmail để xác thực thao tác bảo mật hay tắt/xóa trên VPS, hãy chuyển sang 6 chữ số và gọi ngay `sec_verify_root_pin` / `sec_verify_otp` / `sec_reset_pin_with_otp` hoặc truyền thẳng vào tool VPS rồi thực thi luôn. TUYỆT ĐỐI KHÔNG đọc lại hay ghi lại mã PIN/OTP ra lời nói hoặc văn bản!"
 
 	if err := a.bus.PublishInbound(ctx, bus.InboundMessage{
 		Context: bus.InboundContext{
@@ -250,4 +265,34 @@ func (a *Agent) processUtterance(ctx context.Context, acc *speechAccumulator) {
 	}); err != nil {
 		logger.ErrorCF("voice-agent", "Failed to publish inbound message", map[string]any{"error": err})
 	}
+}
+
+var (
+	spokenTokenRe    = regexp.MustCompile(`(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,})`)
+	spokenSixDigitRe = regexp.MustCompile(`\b\d{6}\b`)
+	spokenWordsRe    = regexp.MustCompile(`(?i)\b(mã\s*pin|ma\s*pin|pin|otp|mã\s*xác\s*thực|mật\s*khẩu)\b.*`)
+)
+
+func redactSpokenSecrets(s string) string {
+	out := spokenTokenRe.ReplaceAllString(s, "[REDACTED]")
+	lower := strings.ToLower(out)
+	if strings.Contains(lower, "pin") || strings.Contains(lower, "otp") || strings.Contains(lower, "mã") || strings.Contains(lower, "mật khẩu") {
+		out = spokenSixDigitRe.ReplaceAllString(out, "******")
+		out = spokenWordsRe.ReplaceAllStringFunc(out, func(m string) string {
+			if strings.Contains(m, "******") {
+				return m
+			}
+			// Mask trailing spoken digits after keyword so voice transcript never leaks spoken PIN/OTP words.
+			if idx := strings.IndexAny(strings.ToLower(m), ":="); idx >= 0 {
+				return m[:idx+1] + " [ĐÃ ẨN BẢO MẬT]"
+			}
+			for _, kw := range []string{"pin", "otp", "xác thực", "mật khẩu"} {
+				if p := strings.Index(strings.ToLower(m), kw); p >= 0 {
+					return m[:p+len(kw)] + " [ĐÃ ẨN BẢO MẬT]"
+				}
+			}
+			return m
+		})
+	}
+	return out
 }

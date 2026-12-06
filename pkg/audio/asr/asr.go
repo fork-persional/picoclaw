@@ -127,20 +127,28 @@ func DetectTranscriber(cfg *config.Config) Transcriber {
 		return nil
 	}
 
+	var chain []Transcriber
+	if gt := envGroqTranscriber(); gt != nil {
+		chain = append(chain, gt)
+	}
+
 	if modelName := strings.TrimSpace(cfg.Voice.ModelName); modelName != "" {
 		modelCfg, err := cfg.GetModelConfig(modelName)
 		if err == nil {
 			if tr := transcriberFromModelConfig(modelCfg); tr != nil {
-				return tr
+				chain = append(chain, tr)
 			}
 		}
 	}
 
 	// Fall back to compatibility scanning for legacy auto-detected ASR providers.
-	for _, mc := range cfg.ModelList {
-		if tr := fallbackTranscriberFromModelConfig(mc); tr != nil {
-			return tr
+	if len(chain) == 0 {
+		for _, mc := range cfg.ModelList {
+			if tr := fallbackTranscriberFromModelConfig(mc); tr != nil {
+				chain = append(chain, tr)
+				break
+			}
 		}
 	}
-	return nil
+	return NewChainTranscriber(chain...)
 }

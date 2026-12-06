@@ -155,6 +155,10 @@ type turnExecution struct {
 	// Abort signaling for coordinator (set by Pipeline methods)
 	abortedByHardAbort bool // true when hard abort triggered during LLM/tools
 	abortedByHook      bool // true when HookActionAbortTurn triggered
+
+	// Empty-response resilience and silent cron suppression
+	silentSuppressed     bool
+	emptyResponseRetries int
 }
 
 func (exec *turnExecution) closeOwnedProviders() {

@@ -24,13 +24,27 @@ type ttsAudioMetaProvider interface {
 }
 
 func providerFromModelConfig(mc *config.ModelConfig) TTSProvider {
-	if mc == nil || mc.APIKey() == "" {
+	if mc == nil {
 		return nil
 	}
 
 	protocol, modelID := providers.ExtractProtocol(mc)
 	if modelID == "" {
 		modelID = strings.TrimSpace(mc.Model)
+	}
+
+	if protocol == "edge-tts" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(mc.Model)), "edge-tts") {
+		voice := modelID
+		if mc.ExtraBody != nil {
+			if v, ok := mc.ExtraBody["voice"].(string); ok && strings.TrimSpace(v) != "" {
+				voice = strings.TrimSpace(v)
+			}
+		}
+		return NewEdgeTTSProvider(voice)
+	}
+
+	if mc.APIKey() == "" {
+		return nil
 	}
 
 	switch protocol {
@@ -76,7 +90,8 @@ func DetectTTS(cfg *config.Config) TTSProvider {
 	}
 
 	for _, mc := range cfg.ModelList {
-		if strings.Contains(strings.ToLower(mc.Model), "tts") && mc.APIKey() != "" {
+		lowerModel := strings.ToLower(mc.Model)
+		if strings.HasPrefix(lowerModel, "edge-tts") || (strings.Contains(lowerModel, "tts") && mc.APIKey() != "") {
 			if provider := providerFromModelConfig(mc); provider != nil {
 				return provider
 			}
