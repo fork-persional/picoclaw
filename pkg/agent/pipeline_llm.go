@@ -41,7 +41,8 @@ func (p *Pipeline) CallLLM(
 
 	// Native web search support
 	webSearchEnabled := al.cfg.Tools.IsToolEnabled("web") && turnProfileToolAllowed(ts.profile, "web_search")
-	exec.useNativeSearch = webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
+	exec.useNativeSearch = !exec.gracefulTerminal && !exec.synthesisTerminal &&
+		webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
 		func() bool {
 			if ns, ok := exec.activeProvider.(providers.NativeSearchCapable); ok {
 				return ns.SupportsNativeSearch()
@@ -63,6 +64,12 @@ func (p *Pipeline) CallLLM(
 		exec.callMessages = append(append([]providers.Message(nil), exec.messages...), ts.interruptHintMessage())
 		exec.providerToolDefs = nil
 		ts.markGracefulTerminalUsed()
+	} else if exec.synthesisTerminal {
+		exec.callMessages = append(append([]providers.Message(nil), exec.messages...), providers.Message{
+			Role:    "user",
+			Content: "[System] Tool-call budget for this turn has been reached. Do NOT call any more tools. Synthesize a clear, concise, truthful final response now using the information already collected, and briefly note any remaining step if incomplete.",
+		})
+		exec.providerToolDefs = nil
 	}
 	if err := p.routeMediaTurn(ts, exec); err != nil {
 		return ControlBreak, err
@@ -118,14 +125,15 @@ func (p *Pipeline) CallLLM(
 			return ControlBreak, nil
 		}
 	}
-	exec.useNativeSearch = webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
+	exec.useNativeSearch = !exec.gracefulTerminal && !exec.synthesisTerminal &&
+		webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
 		func() bool {
 			if ns, ok := exec.activeProvider.(providers.NativeSearchCapable); ok {
 				return ns.SupportsNativeSearch()
 			}
 			return false
 		}()
-	if nativeSearchBeforeHook && !exec.useNativeSearch {
+	if !exec.gracefulTerminal && !exec.synthesisTerminal && nativeSearchBeforeHook && !exec.useNativeSearch {
 		exec.providerToolDefs = restoreToolDefinition(
 			exec.providerToolDefs,
 			filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile),
@@ -623,7 +631,7 @@ func (p *Pipeline) CallLLM(
 				})
 			return ControlBreak, nil
 		}
-		if trimmed == "" && !exec.gracefulTerminal && exec.streamingPublisher == nil && exec.emptyResponseRetries < 1 && iteration < ts.agent.MaxIterations {
+		if trimmed == "" && !exec.gracefulTerminal && !exec.synthesisTerminal && exec.streamingPublisher == nil && exec.emptyResponseRetries < 1 && iteration < ts.agent.MaxIterations {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			exec.emptyResponseRetries++
 			logger.WarnCF("agent", "LLM returned empty response on interactive turn; retrying once",
@@ -667,6 +675,10 @@ func (p *Pipeline) CallLLM(
 		return ControlBreak, nil
 	}
 	cancelConfiguredStreamingLLM(turnCtx, exec)
+	if exec.synthesisTerminal {
+		exec.finalContent = strings.TrimSpace(exec.response.Content)
+		return ControlBreak, nil
+	}
 
 	// Tool-call path: normalize and prepare for tool execution
 	exec.normalizedToolCalls = make([]providers.ToolCall, 0, len(exec.response.ToolCalls))

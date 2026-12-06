@@ -30,6 +30,9 @@ type AgentInstance struct {
 	Fallbacks                 []string
 	Workspace                 string
 	MaxIterations             int
+	AdaptiveIterationPool     bool
+	AdaptiveIterationStep     int
+	MaxToolIterationsCap      int
 	MaxTokens                 int
 	Temperature               float64
 	ThinkingLevel             ThinkingLevel
@@ -328,6 +331,9 @@ func NewAgentInstance(
 		Fallbacks:                 fallbacks,
 		Workspace:                 workspace,
 		MaxIterations:             maxIter,
+		AdaptiveIterationPool:     defaults.AdaptiveIterationPool,
+		AdaptiveIterationStep:     defaults.AdaptiveIterationStep,
+		MaxToolIterationsCap:      defaults.MaxToolIterationsCap,
 		MaxTokens:                 maxTokens,
 		Temperature:               temperature,
 		ThinkingLevel:             thinkingLevel,

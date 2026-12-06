@@ -107,3 +107,28 @@ func TestDecodeEventInfoAndCancel(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestDismissStatusMessageConsumesReplyOnce(t *testing.T) {
+	ch := &DiscordChannel{
+		statusStates: map[string]*chatStatusState{
+			"chan-1": {
+				turnID:       "turn-1",
+				replyToMsgID: "msg-user-123",
+			},
+		},
+	}
+
+	first := ch.dismissStatusMessage(context.Background(), "chan-1")
+	if first != "msg-user-123" {
+		t.Fatalf("first dismissStatusMessage = %q, want %q", first, "msg-user-123")
+	}
+	second := ch.dismissStatusMessage(context.Background(), "chan-1")
+	if second != "" {
+		t.Fatalf("second dismissStatusMessage (chunk 2+) = %q, want empty", second)
+	}
+
+	st := ch.statusStates["chan-1"]
+	if !st.finalized || st.replyToMsgID != "" {
+		t.Fatalf("unexpected status state after dismiss: %+v", st)
+	}
+}

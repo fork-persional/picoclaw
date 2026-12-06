@@ -124,7 +124,13 @@ type turnExecution struct {
 	finalContent string
 
 	// Iteration tracking
-	iteration int
+	iteration              int
+	effectiveMaxIterations int
+	poolExpansions         int
+	seenToolCalls          map[string]int
+	consecutiveNonProgress int
+	lastIterMadeProgress   bool
+	synthesisTerminal      bool
 
 	// Per-iteration state set by Pipeline.PreLLM
 	activeCandidates  []providers.FallbackCandidate
