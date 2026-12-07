@@ -58,6 +58,8 @@ func friendlyToolPhase(nick, toolName string) (string, string) {
 	}
 
 	switch {
+	case n == "tool_batch":
+		return fmt.Sprintf("%s đang thực thi song song nhiều công cụ...", nick), "Đang gom dữ liệu đa nguồn trong một lượt xử lý."
 	case strings.Contains(n, "tool_search"):
 		return fmt.Sprintf("%s đang tìm công cụ phù hợp...", nick), "Đang mở khóa công cụ theo ngữ cảnh tác vụ."
 	case strings.Contains(n, "weather"):

@@ -52,10 +52,14 @@ func isParallelSafeReadOnlyTool(name string) bool {
 
 	readOnlyIndicators := []string{
 		"_get_", "_list_", "_search_", "_read_", "_stats", "_vitals", "_snapshot",
-		"_status", "_check_", "_inspect", "_describe", "web_search", "rss_fetch",
+		"_status", "_check_", "_inspect", "_describe", "_overview", "_logs",
+		"_history", "_endpoints", "_feed", "web_search", "web_fetch", "rss_",
 		"wl_list", "wl_get", "yt_list", "router_list", "router_get", "state_get",
-		"state_list", "discord_list", "git_get", "jira_search", "jira_get",
-		"lark_get", "lark_list", "vps_system_snapshot", "vps_file_read",
+		"state_list", "state_search", "discord_list", "git_get", "jira_search",
+		"jira_get", "lark_get", "lark_list", "vps_system_snapshot", "vps_file_read",
+		"memo_list", "memo_search", "memo_get", "gcal_list", "gmail_search",
+		"gmail_read", "gh_list", "gh_read", "gh_workflow_runs", "np_overview",
+		"np_service_logs", "np_metrics", "np_audit", "sec_status", "sys_get_",
 	}
 	for _, ind := range readOnlyIndicators {
 		if strings.Contains(lower, ind) {

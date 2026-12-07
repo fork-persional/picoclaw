@@ -308,6 +308,25 @@ func (hm *HookManager) Unmount(name string) {
 	hm.rebuildOrdered()
 }
 
+// HasToolHooks reports whether any mounted hook implements ToolInterceptor or ToolApprover.
+// When false, read-only tool batches can safely execute in parallel without bypassing any hook.
+func (hm *HookManager) HasToolHooks() bool {
+	if hm == nil {
+		return false
+	}
+	hm.mu.RLock()
+	defer hm.mu.RUnlock()
+	for _, reg := range hm.ordered {
+		if _, ok := reg.Hook.(ToolInterceptor); ok {
+			return true
+		}
+		if _, ok := reg.Hook.(ToolApprover); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (hm *HookManager) dispatchRuntimeEvents(ch <-chan runtimeevents.Event) {
 	defer close(hm.runtimeDone)
 

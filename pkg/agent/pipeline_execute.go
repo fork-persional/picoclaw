@@ -20,6 +20,35 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
+func isAutonomousBackgroundTurn(ts *turnState) bool {
+	if ts == nil {
+		return false
+	}
+	sender := strings.ToLower(strings.TrimSpace(ts.opts.SenderID))
+	if sender == "cron" || sender == "heartbeat" {
+		return true
+	}
+	sk := strings.ToLower(strings.TrimSpace(ts.sessionKey))
+	return sk == "heartbeat" || strings.HasPrefix(sk, "agent:cron-") || strings.HasPrefix(sk, "cron-")
+}
+
+func isPrivilegedToolDeniedInBackground(toolName string) bool {
+	n := strings.ToLower(strings.TrimSpace(toolName))
+	for _, kw := range []string{
+		"vps_exec",
+		"vps_file_write",
+		"vps_manage_unit",
+		"vps_control_",
+		"discord_remove_bot",
+		"discord_manage_channel",
+	} {
+		if strings.Contains(n, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func toolErrorSummary(result *tools.ToolResult) string {
 	if result == nil || !result.IsError {
 		return ""
@@ -128,7 +157,7 @@ func (p *Pipeline) ExecuteTools(
 
 	var preExecResults []*tools.ToolResult
 	var preExecDurations []time.Duration
-	if len(normalizedToolCalls) >= 2 && al.hooks == nil {
+	if len(normalizedToolCalls) >= 2 && !al.hooks.HasToolHooks() {
 		allParallelSafe := true
 		for _, tc := range normalizedToolCalls {
 			if !isParallelSafeReadOnlyTool(tc.Name) || !turnProfileToolAllowed(ts.profile, tc.Name) {
@@ -151,11 +180,16 @@ toolLoop:
 		toolName := tc.Name
 		toolArgs := cloneStringAnyMap(tc.Arguments)
 		denyByTurnProfile := func() bool {
-			if turnProfileToolAllowed(ts.profile, toolName) {
+			denyContent := ""
+			if !turnProfileToolAllowed(ts.profile, toolName) {
+				denyContent = fmt.Sprintf("Tool %q is not allowed by the active turn profile.", toolName)
+			} else if isAutonomousBackgroundTurn(ts) && isPrivilegedToolDeniedInBackground(toolName) {
+				denyContent = fmt.Sprintf("Tool %q is blocked during autonomous cron/heartbeat turns by Zero-Trust policy.", toolName)
+			}
+			if denyContent == "" {
 				return false
 			}
 			exec.allResponsesHandled = false
-			denyContent := fmt.Sprintf("Tool %q is not allowed by the active turn profile.", toolName)
 			al.emitEvent(
 				runtimeevents.KindAgentToolExecSkipped,
 				ts.eventMeta("runTurn", "turn.tool.skipped"),
@@ -198,7 +232,8 @@ toolLoop:
 				if toolReq != nil && toolReq.HookResult != nil {
 					hookResult := toolReq.HookResult
 
-					argsJSON, _ := json.Marshal(toolArgs)
+					redactedHookArgs := tools.RedactSensitiveArgs(toolArgs)
+					argsJSON, _ := json.Marshal(redactedHookArgs)
 					argsPreview := utils.Truncate(string(argsJSON), 200)
 					logger.InfoCF("agent", fmt.Sprintf("Tool call (hook respond): %s(%s)", toolName, argsPreview),
 						map[string]any{
@@ -212,7 +247,7 @@ toolLoop:
 						ts.eventMeta("runTurn", "turn.tool.start"),
 						ToolExecStartPayload{
 							Tool:      toolName,
-							Arguments: cloneEventArguments(toolArgs),
+							Arguments: cloneEventArguments(redactedHookArgs),
 						},
 					)
 
@@ -226,7 +261,7 @@ toolLoop:
 						feedbackMsg := utils.FormatToolFeedbackMessage(
 							toolName,
 							toolFeedbackExplanation,
-							toolFeedbackArgsPreview(toolArgs, toolFeedbackMaxLen),
+							toolFeedbackArgsPreview(redactedHookArgs, toolFeedbackMaxLen),
 						)
 						fbCtx, fbCancel := context.WithTimeout(turnCtx, 3*time.Second)
 						_ = al.bus.PublishOutbound(fbCtx, outboundMessageForTurnWithOptions(
@@ -491,7 +526,8 @@ toolLoop:
 			continue
 		}
 
-		argsJSON, _ := json.Marshal(toolArgs)
+		redactedArgs := tools.RedactSensitiveArgs(toolArgs)
+		argsJSON, _ := json.Marshal(redactedArgs)
 		argsPreview := utils.Truncate(string(argsJSON), 200)
 		logger.InfoCF("agent", fmt.Sprintf("Tool call: %s(%s)", toolName, argsPreview),
 			map[string]any{
@@ -504,7 +540,7 @@ toolLoop:
 			ts.eventMeta("runTurn", "turn.tool.start"),
 			ToolExecStartPayload{
 				Tool:      toolName,
-				Arguments: cloneEventArguments(toolArgs),
+				Arguments: cloneEventArguments(redactedArgs),
 			},
 		)
 
@@ -518,7 +554,7 @@ toolLoop:
 			feedbackMsg := utils.FormatToolFeedbackMessage(
 				toolName,
 				toolFeedbackExplanation,
-				toolFeedbackArgsPreview(toolArgs, toolFeedbackMaxLen),
+				toolFeedbackArgsPreview(redactedArgs, toolFeedbackMaxLen),
 			)
 			fbCtx, fbCancel := context.WithTimeout(turnCtx, 3*time.Second)
 			_ = al.bus.PublishOutbound(fbCtx, outboundMessageForTurnWithOptions(

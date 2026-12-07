@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -126,13 +128,18 @@ type ServerConnection struct {
 	reconnectMu sync.Mutex
 }
 
+const defaultCallToolTimeout = 45 * time.Second
+
 // Manager manages multiple MCP server connections
 type Manager struct {
-	servers       map[string]*ServerConnection
-	runtimeEvents runtimeevents.Bus
-	mu            sync.RWMutex
-	closed        atomic.Bool    // changed from bool to atomic.Bool to avoid TOCTOU race
-	wg            sync.WaitGroup // tracks in-flight CallTool calls
+	servers         map[string]*ServerConnection
+	runtimeEvents   runtimeevents.Bus
+	mu              sync.RWMutex
+	closed          atomic.Bool    // changed from bool to atomic.Bool to avoid TOCTOU race
+	wg              sync.WaitGroup // tracks in-flight CallTool calls
+	baseCtx         context.Context
+	baseCancel      context.CancelFunc
+	callToolTimeout time.Duration
 }
 
 var connectServerFunc = connectServer
@@ -160,8 +167,12 @@ type ServerEventPayload struct {
 
 // NewManager creates a new MCP manager
 func NewManager(opts ...ManagerOption) *Manager {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	m := &Manager{
-		servers: make(map[string]*ServerConnection),
+		servers:         make(map[string]*ServerConnection),
+		baseCtx:         baseCtx,
+		baseCancel:      baseCancel,
+		callToolTimeout: defaultCallToolTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -536,7 +547,16 @@ func (m *Manager) CallTool(
 		Arguments: arguments,
 	}
 
-	result, err := conn.Session.CallTool(ctx, params)
+	callCtx := ctx
+	var callCancel context.CancelFunc
+	if m.callToolTimeout > 0 {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			callCtx, callCancel = context.WithTimeout(ctx, m.callToolTimeout)
+			defer callCancel()
+		}
+	}
+
+	result, err := conn.Session.CallTool(callCtx, params)
 	if err != nil {
 		if shouldReconnectCallError(err) {
 			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
@@ -546,12 +566,12 @@ func (m *Manager) CallTool(
 					"error":  err.Error(),
 				})
 
-			reconnectedConn, reconnectErr := m.reconnectServer(ctx, serverName, conn)
+			reconnectedConn, reconnectErr := m.reconnectServer(callCtx, serverName, conn)
 			if reconnectErr != nil {
 				return nil, fmt.Errorf("failed to recover lost MCP session: %w", reconnectErr)
 			}
 
-			result, err = reconnectedConn.Session.CallTool(ctx, params)
+			result, err = reconnectedConn.Session.CallTool(callCtx, params)
 			if err == nil {
 				return result, nil
 			}
@@ -599,10 +619,25 @@ func shouldReconnectCallError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, mcp.ErrSessionMissing) {
+	if errors.Is(err, mcp.ErrSessionMissing) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
-	return strings.Contains(strings.ToLower(err.Error()), mcp.ErrSessionMissing.Error())
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		mcp.ErrSessionMissing.Error(),
+		"broken pipe",
+		"connection closed",
+		"client is closing",
+		"process already finished",
+		"eof",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) reconnectServer(
@@ -631,7 +666,13 @@ func (m *Manager) reconnectServer(
 		return currentConn, nil
 	}
 
-	freshConn, err := connectServerFunc(ctx, serverName, staleConn.Config)
+	// Use long-lived manager baseCtx for stdio subprocess lifetime so a per-turn
+	// context cancellation does not terminate the respawned child process.
+	connCtx := ctx
+	if m.baseCtx != nil && config.EffectiveMCPTransportType(staleConn.Config) == "stdio" {
+		connCtx = m.baseCtx
+	}
+	freshConn, err := connectServerFunc(connCtx, serverName, staleConn.Config)
 	if err != nil {
 		return nil, err
 	}
@@ -669,6 +710,9 @@ func (m *Manager) Close() error {
 	// This prevents TOCTOU race with CallTool's closed check
 	if m.closed.Swap(true) {
 		return nil // already closed
+	}
+	if m.baseCancel != nil {
+		m.baseCancel()
 	}
 
 	// Wait for all in-flight CallTool calls to finish before closing sessions

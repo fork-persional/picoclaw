@@ -214,7 +214,7 @@ func inferSlashReportSkills(chatID, userMessage string, existing []string) []str
 func isChannelReportRequest(chatID, lowerMsg string) bool {
 	chName := discordPolicyChannelName(chatID)
 	switch chName {
-	case "#daily-report", "#check-server", "#reivew-pr", "#wavelink", "#memostack", "#nodepilot", "#thong-bao":
+	case "#daily-report", "#check-server", "#vps-ops", "#reivew-pr", "#review-pr", "#lich-va-mail", "#wavelink", "#memostack", "#nodepilot", "#thong-bao":
 		return containsAnySubstr(lowerMsg, "báo cáo", "repot", "report", "thống kê", "stats", "trạng thái", "status", "danh sách", "liệt kê", "kiểm tra", "quota")
 	default:
 		return false
@@ -308,6 +308,22 @@ var (
 	discordPolicyCache   = make(map[string]map[string]string)
 )
 
+func normalizeDiscordChannelLabel(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	s = strings.TrimPrefix(s, "#")
+	if idx := strings.LastIndex(s, "・"); idx >= 0 {
+		s = s[idx+len("・"):]
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return "#" + s
+}
+
 func discordPolicyChannelName(chatID string) string {
 	id := strings.TrimSpace(chatID)
 	if id == "" {
@@ -321,7 +337,7 @@ func discordPolicyChannelName(chatID string) string {
 	cached := discordPolicyCache[policyPath]
 	discordPolicyCacheMu.RUnlock()
 	if cached != nil {
-		return strings.ToLower(strings.TrimSpace(cached[id]))
+		return normalizeDiscordChannelLabel(cached[id])
 	}
 
 	raw, err := os.ReadFile(policyPath)
@@ -337,7 +353,7 @@ func discordPolicyChannelName(chatID string) string {
 	discordPolicyCacheMu.Lock()
 	discordPolicyCache[policyPath] = parsed.ProtectedChannels
 	discordPolicyCacheMu.Unlock()
-	return strings.ToLower(strings.TrimSpace(parsed.ProtectedChannels[id]))
+	return normalizeDiscordChannelLabel(parsed.ProtectedChannels[id])
 }
 
 func prePromoteTurnTools(ts *turnState) {
@@ -358,24 +374,26 @@ func prePromoteTurnTools(ts *turnState) {
 	lower := strings.ToLower(strings.TrimSpace(ts.userMessage))
 	chName := discordPolicyChannelName(ts.chatID)
 
+	// Use server-agnostic tool-name substrings so pre-promotion works identically
+	// across both the unified `fxz` MCP server (`mcp_fxz_*`) and standalone servers.
 	switch {
 	case isDailyReportIntent(ts.chatID, lower):
 		ts.agent.Tools.PromoteByPrefixes([]string{
-			"mcp_jira_", "mcp_lark_", "mcp_ecosystem_router_",
-			"mcp_ecosystem_wl_get_stats", "mcp_ecosystem_memo_list",
-			"weather", "mcp_jarvis_weather", "mcp_jarvis_vps_system_snapshot",
+			"jira_", "lark_", "router_get_quota", "router_list_quota",
+			"wl_get_stats", "memo_list_", "weather", "vps_system_snapshot",
 		}, 14, ttl)
 	case chName == "#memostack" || containsAnySubstr(lower, "memostack", "note", "ghi chú", "thư mục", "folder", "/memo-"):
-		ts.agent.Tools.PromoteByPrefixes([]string{"mcp_ecosystem_memo_", "mcp_state_state_search_notes"}, 8, ttl)
+		ts.agent.Tools.PromoteByPrefixes([]string{"memo_", "state_search_notes"}, 8, ttl)
 	case chName == "#wavelink" || containsAnySubstr(lower, "wavelink", "youtube", "playlist", "audio", "nhạc", "podcast", "/yt-list", "/wl-stats"):
-		ts.agent.Tools.PromoteByPrefixes([]string{"mcp_ecosystem_wl_", "mcp_ecosystem_yt_"}, 10, ttl)
-	case chName == "#thong-bao" || chName == "#check-server" || chName == "#khoi-dong-vps" || chName == "#nodepilot" ||
+		ts.agent.Tools.PromoteByPrefixes([]string{"wl_", "yt_"}, 10, ttl)
+	case chName == "#lich-va-mail" || containsAnySubstr(lower, "lịch", "calendar", "hẹn", "sự kiện", "gmail", "email", "mail", "học kỳ"):
+		ts.agent.Tools.PromoteByPrefixes([]string{"gcal_", "gmail_", "lark_", "jira_"}, 10, ttl)
+	case chName == "#thong-bao" || chName == "#check-server" || chName == "#vps-ops" || chName == "#khoi-dong-vps" || chName == "#nodepilot" ||
 		containsAnySubstr(lower, "cập nhật", "phiên bản", "version", "release", "bản mới", "deploy", "vps", "server", "quota", "9router", "/check-server", "/quota"):
 		ts.agent.Tools.PromoteByPrefixes([]string{
-			"mcp_jarvis_vps_file_read", "mcp_jarvis_vps_system_snapshot",
-			"mcp_ecosystem_router_", "mcp_ecosystem_np_",
+			"vps_file_read", "vps_system_snapshot", "router_", "np_",
 		}, 8, ttl)
-	case chName == "#reivew-pr" || containsAnySubstr(lower, "pr", "pull request", "/pr-review"):
+	case chName == "#reivew-pr" || chName == "#review-pr" || containsAnySubstr(lower, "pr", "pull request", "/pr-review"):
 		ts.agent.Tools.PromoteByPrefixes([]string{"git_get_pr_metadata"}, 4, ttl)
 	}
 

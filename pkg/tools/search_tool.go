@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -88,9 +89,9 @@ type BM25SearchTool struct {
 	maxSearchResults int
 
 	// Cache: rebuilt only when the registry version changes.
+	// Stored in an atomic.Pointer so the fast path is lock-free and race-free.
 	cacheMu      sync.Mutex
-	cachedEngine *bm25CachedEngine
-	cacheVersion uint64
+	cachedEngine atomic.Pointer[bm25CachedEngine]
 }
 
 func NewBM25SearchTool(r *ToolRegistry, ttl int, maxSearchResults int) *BM25SearchTool {
@@ -123,11 +124,16 @@ func (t *BM25SearchTool) PromptMetadata() PromptMetadata {
 
 func (t *BM25SearchTool) Parameters() map[string]any {
 	return map[string]any{
-		"type": "object",
+		"type":                 "object",
+		"additionalProperties": true,
 		"properties": map[string]any{
 			"query": map[string]any{
 				"type":        "string",
 				"description": "Search query",
+			},
+			"group": map[string]any{
+				"type":        "string",
+				"description": "Optional capability domain filter: infrastructure | personal-services | work-and-knowledge | security-and-admin",
 			},
 		},
 		"required": []string{"query"},
@@ -141,8 +147,12 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 		// dumping massive payloads into the context and burning tokens.
 		return ErrorResult("Missing or invalid 'query' argument. Must be a non-empty string.")
 	}
+	groupFilter := ""
+	if rawGroup, ok := args["group"].(string); ok {
+		groupFilter = string(NormalizeDomain(rawGroup))
+	}
 
-	logger.DebugCF("discovery", "BM25 search", map[string]any{"query": query})
+	logger.DebugCF("discovery", "BM25 search", map[string]any{"query": query, "group": groupFilter})
 
 	cached := t.getOrBuildEngine()
 	if cached == nil {
@@ -150,21 +160,39 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 		return SilentResult("No tools found matching the query.")
 	}
 
-	ranked := cached.engine.Search(query, t.maxSearchResults)
+	searchLimit := t.maxSearchResults
+	if groupFilter != "" {
+		// Fetch broader candidate window when filtering by capability domain.
+		searchLimit = t.maxSearchResults * 4
+		if searchLimit < 20 {
+			searchLimit = 20
+		}
+	}
+	ranked := cached.engine.Search(query, searchLimit)
 	if len(ranked) == 0 {
-		logger.DebugCF("discovery", "BM25 search: no matches", map[string]any{"query": query})
+		logger.DebugCF("discovery", "BM25 search: no matches", map[string]any{"query": query, "group": groupFilter})
 		return SilentResult("No tools found matching the query.")
 	}
 
-	results := make([]ToolSearchResult, len(ranked))
-	for i, r := range ranked {
-		results[i] = ToolSearchResult{
+	results := make([]ToolSearchResult, 0, t.maxSearchResults)
+	for _, r := range ranked {
+		if groupFilter != "" && string(r.Document.Domain) != groupFilter {
+			continue
+		}
+		results = append(results, ToolSearchResult{
 			Name:        r.Document.Name,
 			Description: r.Document.Description,
+			Domain:      string(r.Document.Domain),
+		})
+		if len(results) >= t.maxSearchResults {
+			break
 		}
 	}
+	if len(results) == 0 {
+		return SilentResult("No tools found matching the query in group " + groupFilter + ".")
+	}
 
-	logger.InfoCF("discovery", "BM25 search completed", map[string]any{"query": query, "results": len(results)})
+	logger.InfoCF("discovery", "BM25 search completed", map[string]any{"query": query, "group": groupFilter, "results": len(results)})
 	return formatDiscoveryResponse(t.registry, results, t.ttl)
 }
 
@@ -206,6 +234,7 @@ func (t *BM25SearchTool) PrePromote(query string, maxResults int, ttl int) []str
 type ToolSearchResult struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Domain      string `json:"domain,omitempty"`
 }
 
 func (r *ToolRegistry) SearchRegex(pattern string, maxSearchResults int) ([]ToolSearchResult, error) {
@@ -276,18 +305,20 @@ func formatDiscoveryResponse(registry *ToolRegistry, results []ToolSearchResult,
 type searchDoc struct {
 	Name        string
 	Description string
+	Domain      CapabilityDomain
 }
 
-// bm25CachedEngine wraps a BM25Engine with its corpus snapshot.
+// bm25CachedEngine wraps a BM25Engine with its corpus version snapshot.
 type bm25CachedEngine struct {
-	engine *utils.BM25Engine[searchDoc]
+	version uint64
+	engine  *utils.BM25Engine[searchDoc]
 }
 
 // snapshotToSearchDocs converts a HiddenToolSnapshot to BM25 searchDoc slice.
 func snapshotToSearchDocs(snap HiddenToolSnapshot) []searchDoc {
 	docs := make([]searchDoc, len(snap.Docs))
 	for i, d := range snap.Docs {
-		docs[i] = searchDoc{Name: d.Name, Description: d.Description}
+		docs[i] = searchDoc{Name: d.Name, Description: d.Description, Domain: d.Domain}
 	}
 	return docs
 }
@@ -297,7 +328,7 @@ func buildBM25Engine(docs []searchDoc) *utils.BM25Engine[searchDoc] {
 	return utils.NewBM25Engine(
 		docs,
 		func(doc searchDoc) string {
-			return doc.Name + " " + doc.Description
+			return doc.Name + " " + string(doc.Domain) + " " + doc.Description
 		},
 	)
 }
@@ -305,9 +336,9 @@ func buildBM25Engine(docs []searchDoc) *utils.BM25Engine[searchDoc] {
 // getOrBuildEngine returns a cached BM25 engine, rebuilding it only when
 // the registry version has changed (new tools registered).
 func (t *BM25SearchTool) getOrBuildEngine() *bm25CachedEngine {
-	// Fast path: optimistic check without locking.
-	if t.cachedEngine != nil && t.cacheVersion == t.registry.Version() {
-		return t.cachedEngine
+	// Fast path: lock-free, race-free atomic load.
+	if cached := t.cachedEngine.Load(); cached != nil && cached.version == t.registry.Version() {
+		return cached
 	}
 
 	t.cacheMu.Lock()
@@ -318,20 +349,18 @@ func (t *BM25SearchTool) getOrBuildEngine() *bm25CachedEngine {
 	snap := t.registry.SnapshotHiddenTools()
 
 	// Re-check: another goroutine may have rebuilt while we waited for cacheMu.
-	if t.cachedEngine != nil && t.cacheVersion == snap.Version {
-		return t.cachedEngine
+	if cached := t.cachedEngine.Load(); cached != nil && cached.version == snap.Version {
+		return cached
 	}
 
 	docs := snapshotToSearchDocs(snap)
 	if len(docs) == 0 {
-		t.cachedEngine = nil
-		t.cacheVersion = snap.Version
+		t.cachedEngine.Store(nil)
 		return nil
 	}
 
-	cached := &bm25CachedEngine{engine: buildBM25Engine(docs)}
-	t.cachedEngine = cached
-	t.cacheVersion = snap.Version
+	cached := &bm25CachedEngine{version: snap.Version, engine: buildBM25Engine(docs)}
+	t.cachedEngine.Store(cached)
 	logger.DebugCF("discovery", "BM25 engine rebuilt", map[string]any{"docs": len(docs), "version": snap.Version})
 	return cached
 }

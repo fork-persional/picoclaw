@@ -16,18 +16,25 @@ import (
 
 type ToolEntry struct {
 	Tool        Tool
+	Domain      CapabilityDomain
 	IsCore      bool
 	TTL         int
 	PromotedSeq uint64
 }
 
 type ToolRegistry struct {
-	tools      map[string]*ToolEntry
-	mu         sync.RWMutex
-	version    atomic.Uint64 // incremented on Register/RegisterHidden for cache invalidation
-	promoteSeq atomic.Uint64 // monotonic sequence for append-only cache-stable hidden tool ordering
-	mediaStore media.MediaStore
-	allowlist  map[string]struct{}
+	tools           map[string]*ToolEntry
+	disabledDomains map[CapabilityDomain]bool
+	mu              sync.RWMutex
+	version         atomic.Uint64 // incremented on Register/RegisterHidden for BM25 cache invalidation
+	defsGen         atomic.Uint64 // incremented on any visibility/order change for ToProviderDefs cache
+	promoteSeq      atomic.Uint64 // monotonic sequence for append-only cache-stable hidden tool ordering
+	mediaStore      media.MediaStore
+	allowlist       map[string]struct{}
+
+	defsCacheMu  sync.RWMutex
+	defsCacheGen uint64
+	defsCache    []providers.ToolDefinition
 }
 
 type mediaStoreAware interface {
@@ -80,6 +87,7 @@ func (r *ToolRegistry) Register(tool Tool) {
 	}
 	r.tools[name] = &ToolEntry{
 		Tool:   tool,
+		Domain: InferToolDomain(name),
 		IsCore: true,
 		TTL:    0, // Core tools do not use TTL
 	}
@@ -87,6 +95,7 @@ func (r *ToolRegistry) Register(tool Tool) {
 		aware.SetMediaStore(r.mediaStore)
 	}
 	r.version.Add(1)
+	r.defsGen.Add(1)
 	logger.DebugCF("tools", "Registered core tool", map[string]any{"name": name})
 }
 
@@ -109,6 +118,7 @@ func (r *ToolRegistry) RegisterHidden(tool Tool) {
 	}
 	r.tools[name] = &ToolEntry{
 		Tool:   tool,
+		Domain: InferToolDomain(name),
 		IsCore: false,
 		TTL:    0,
 	}
@@ -116,6 +126,7 @@ func (r *ToolRegistry) RegisterHidden(tool Tool) {
 		aware.SetMediaStore(r.mediaStore)
 	}
 	r.version.Add(1)
+	r.defsGen.Add(1)
 	logger.DebugCF("tools", "Registered hidden tool", map[string]any{"name": name})
 }
 
@@ -151,6 +162,9 @@ func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 				promoted++
 			}
 		}
+	}
+	if promoted > 0 {
+		r.defsGen.Add(1)
 	}
 	logger.DebugCF(
 		"tools",
@@ -211,6 +225,7 @@ func (r *ToolRegistry) PromoteByPrefixes(prefixes []string, maxTools int, ttl in
 		}
 		entry.TTL = ttl
 	}
+	r.defsGen.Add(1)
 	logger.DebugCF(
 		"tools",
 		"PromoteByPrefixes completed",
@@ -223,13 +238,18 @@ func (r *ToolRegistry) PromoteByPrefixes(prefixes []string, maxTools int, ttl in
 func (r *ToolRegistry) TickTTL() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	expiredAny := false
 	for _, entry := range r.tools {
 		if !entry.IsCore && entry.TTL > 0 {
 			entry.TTL--
 			if entry.TTL == 0 {
 				entry.PromotedSeq = 0
+				expiredAny = true
 			}
 		}
+	}
+	if expiredAny {
+		r.defsGen.Add(1)
 	}
 }
 
@@ -273,20 +293,21 @@ type HiddenToolSnapshot struct {
 type HiddenToolDoc struct {
 	Name        string
 	Description string
+	Domain      CapabilityDomain
 }
 
-// SnapshotHiddenTools returns all non-core tools and the current registry
-// version under a single read-lock, guaranteeing consistency between the
-// two values.
+// SnapshotHiddenTools returns all non-core tools (excluding disabled domains) and the current registry
+// version under a single read-lock, guaranteeing consistency between the two values.
 func (r *ToolRegistry) SnapshotHiddenTools() HiddenToolSnapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	docs := make([]HiddenToolDoc, 0, len(r.tools))
 	for name, entry := range r.tools {
-		if !entry.IsCore {
+		if !entry.IsCore && !r.disabledDomains[entry.Domain] {
 			docs = append(docs, HiddenToolDoc{
 				Name:        name,
 				Description: entry.Tool.Description(),
+				Domain:      entry.Domain,
 			})
 		}
 	}
@@ -301,6 +322,9 @@ func (r *ToolRegistry) Get(name string) (Tool, bool) {
 	defer r.mu.RUnlock()
 	entry, ok := r.tools[name]
 	if !ok {
+		return nil, false
+	}
+	if r.disabledDomains[entry.Domain] {
 		return nil, false
 	}
 	// Hidden tools with expired TTL are not callable.
@@ -328,7 +352,7 @@ func (r *ToolRegistry) ExecuteWithContext(
 	logger.InfoCF("tool", "Tool execution started",
 		map[string]any{
 			"tool": name,
-			"args": args,
+			"args": RedactSensitiveArgs(args),
 		})
 
 	tool, ok := r.Get(name)
@@ -452,6 +476,9 @@ func (r *ToolRegistry) activeToolNamesLocked() []string {
 	core := make([]string, 0, len(r.tools))
 	promoted := make([]string, 0, 8)
 	for name, entry := range r.tools {
+		if r.disabledDomains[entry.Domain] {
+			continue
+		}
 		if entry.IsCore {
 			core = append(core, name)
 		} else if entry.TTL > 0 {
@@ -482,11 +509,21 @@ func (r *ToolRegistry) GetDefinitions() []map[string]any {
 }
 
 // ToProviderDefs converts tool definitions to provider-compatible format.
-// This is the format expected by LLM provider APIs.
+// Results are cached by defsGen and returned as a fresh shallow slice copy so
+// callers can filter the returned slice safely without mutating cached state.
 func (r *ToolRegistry) ToProviderDefs() []providers.ToolDefinition {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	gen := r.defsGen.Load()
+	r.defsCacheMu.RLock()
+	if r.defsCache != nil && r.defsCacheGen == gen {
+		out := make([]providers.ToolDefinition, len(r.defsCache))
+		copy(out, r.defsCache)
+		r.defsCacheMu.RUnlock()
+		return out
+	}
+	r.defsCacheMu.RUnlock()
 
+	r.mu.RLock()
+	gen = r.defsGen.Load()
 	active := r.activeToolNamesLocked()
 	definitions := make([]providers.ToolDefinition, 0, len(active))
 	for _, name := range active {
@@ -517,7 +554,18 @@ func (r *ToolRegistry) ToProviderDefs() []providers.ToolDefinition {
 			PromptSource: metadata.Source,
 		})
 	}
-	return definitions
+	r.mu.RUnlock()
+
+	r.defsCacheMu.Lock()
+	if r.defsGen.Load() == gen {
+		r.defsCache = definitions
+		r.defsCacheGen = gen
+	}
+	r.defsCacheMu.Unlock()
+
+	out := make([]providers.ToolDefinition, len(definitions))
+	copy(out, definitions)
+	return out
 }
 
 func promptMetadataForTool(tool Tool) PromptMetadata {
@@ -572,9 +620,16 @@ func (r *ToolRegistry) Clone() *ToolRegistry {
 	for name, entry := range r.tools {
 		clone.tools[name] = &ToolEntry{
 			Tool:        entry.Tool,
+			Domain:      entry.Domain,
 			IsCore:      entry.IsCore,
 			TTL:         entry.TTL,
 			PromotedSeq: entry.PromotedSeq,
+		}
+	}
+	if len(r.disabledDomains) > 0 {
+		clone.disabledDomains = make(map[CapabilityDomain]bool, len(r.disabledDomains))
+		for d, off := range r.disabledDomains {
+			clone.disabledDomains[d] = off
 		}
 	}
 	return clone

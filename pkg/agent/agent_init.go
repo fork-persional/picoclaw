@@ -254,6 +254,21 @@ func registerSharedTools(
 			agent.Tools.Register(tools.NewSendTTSTool(ttsProvider, nil))
 		}
 
+		// Register bounded declarative multi-operation orchestrator enforcing the exact
+		// same turn-profile and Zero-Trust background/cron guards as direct tool calls.
+		agent.Tools.Register(tools.NewBatchTool(agent.Tools, func(ctx context.Context, toolName string) error {
+			ts := turnStateFromContext(ctx)
+			if ts != nil {
+				if !turnProfileToolAllowed(ts.profile, toolName) {
+					return fmt.Errorf("tool %q is not allowed by the active turn profile", toolName)
+				}
+				if isAutonomousBackgroundTurn(ts) && isPrivilegedToolDeniedInBackground(toolName) {
+					return fmt.Errorf("tool %q is blocked during autonomous cron/heartbeat turns by Zero-Trust policy", toolName)
+				}
+			}
+			return nil
+		}))
+
 		if cfg.Tools.IsToolEnabled("load_image") {
 			loadImageTool := tools.NewLoadImageTool(
 				agent.Workspace,

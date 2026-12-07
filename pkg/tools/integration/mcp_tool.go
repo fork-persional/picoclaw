@@ -34,6 +34,10 @@ type MCPTool struct {
 	manager            MCPManager
 	serverName         string
 	tool               *mcp.Tool
+	cachedName         string
+	cachedDesc         string
+	cachedParams       map[string]any
+	cachedPromptSource string
 	mediaStore         media.MediaStore
 	workspace          string
 	maxInlineTextRunes int
@@ -49,14 +53,19 @@ type MCPToolCallPayload struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// NewMCPTool creates a new MCP tool wrapper
+// NewMCPTool creates a new MCP tool wrapper with precomputed name/description/parameters.
 func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool {
-	return &MCPTool{
+	mt := &MCPTool{
 		manager:            manager,
 		serverName:         serverName,
 		tool:               tool,
 		maxInlineTextRunes: maxMCPInlineTextRunes,
 	}
+	mt.cachedName = mt.computeName()
+	mt.cachedDesc = mt.computeDescription()
+	mt.cachedParams = mt.computeParameters()
+	mt.cachedPromptSource = "mcp:" + sanitizeIdentifierComponent(serverName)
+	return mt
 }
 
 func (t *MCPTool) SetMediaStore(store media.MediaStore) {
@@ -141,6 +150,13 @@ func sanitizeIdentifierComponent(s string) string {
 // whenever sanitization is lossy or the name is truncated, ensuring that two
 // names which differ only in disallowed characters remain distinct after sanitization.
 func (t *MCPTool) Name() string {
+	if t.cachedName != "" {
+		return t.cachedName
+	}
+	return t.computeName()
+}
+
+func (t *MCPTool) computeName() string {
 	// Prefix with server name to avoid conflicts, and sanitize components
 	sanitizedServer := sanitizeIdentifierComponent(t.serverName)
 	sanitizedTool := sanitizeIdentifierComponent(t.tool.Name)
@@ -170,6 +186,13 @@ func (t *MCPTool) Name() string {
 
 // Description returns the tool description
 func (t *MCPTool) Description() string {
+	if t.cachedDesc != "" {
+		return t.cachedDesc
+	}
+	return t.computeDescription()
+}
+
+func (t *MCPTool) computeDescription() string {
 	desc := t.tool.Description
 	if desc == "" {
 		desc = fmt.Sprintf("MCP tool from %s server", t.serverName)
@@ -179,15 +202,26 @@ func (t *MCPTool) Description() string {
 }
 
 func (t *MCPTool) PromptMetadata() toolshared.PromptMetadata {
+	src := t.cachedPromptSource
+	if src == "" {
+		src = "mcp:" + sanitizeIdentifierComponent(t.serverName)
+	}
 	return toolshared.PromptMetadata{
 		Layer:  toolshared.ToolPromptLayerCapability,
 		Slot:   toolshared.ToolPromptSlotMCP,
-		Source: "mcp:" + sanitizeIdentifierComponent(t.serverName),
+		Source: src,
 	}
 }
 
-// Parameters returns the tool parameters schema
+// Parameters returns the cached tool parameters schema
 func (t *MCPTool) Parameters() map[string]any {
+	if t.cachedParams != nil {
+		return t.cachedParams
+	}
+	return t.computeParameters()
+}
+
+func (t *MCPTool) computeParameters() map[string]any {
 	// The InputSchema is already a JSON Schema object
 	schema := t.tool.InputSchema
 
