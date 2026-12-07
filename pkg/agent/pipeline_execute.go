@@ -613,6 +613,8 @@ toolLoop:
 		if preExecResults != nil && i < len(preExecResults) && preExecResults[i] != nil {
 			toolResult = preExecResults[i]
 			toolDuration = preExecDurations[i]
+		} else if isMemoCreateToolName(toolName) && isMemoEditIntent(ts.userMessage) {
+			toolResult = tools.ErrorResult("BLOCKED: Người dùng yêu cầu SỬA ghi chú cũ, tuyệt đối không được gọi memo_create_note. Hãy tìm note_id bằng memo_search_notes hoặc memo_list_notes và gọi memo_update_note.")
 		} else {
 			toolStart := time.Now()
 			execCtx := buildToolExecContext(turnCtx, ts)
@@ -774,6 +776,14 @@ toolLoop:
 			ts.agent.Sessions.AddFullMessage(ts.sessionKey, toolResultMsg)
 			ts.recordPersistedMessage(toolResultMsg)
 			ts.ingestMessage(turnCtx, al, toolResultMsg)
+		}
+
+		if !toolResult.IsError && isMemoCreateToolName(toolName) {
+			if votePrompt, intercepted := al.registerPendingMemoVote(ts, contentForLLM); intercepted {
+				exec.directFinalContent = votePrompt
+				exec.allResponsesHandled = false
+				return ToolControlBreak
+			}
 		}
 
 		if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {

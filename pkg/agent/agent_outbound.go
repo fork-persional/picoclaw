@@ -16,11 +16,27 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
+type botNameLookup interface {
+	BotDisplayName(channel, chatID string) string
+}
+
+func (al *AgentLoop) channelBotDisplayName(channel, chatID string) string {
+	if al != nil && al.channelManager != nil {
+		if lookup, ok := al.channelManager.(botNameLookup); ok {
+			if name := strings.TrimSpace(lookup.BotDisplayName(channel, chatID)); name != "" {
+				return name
+			}
+		}
+	}
+	return "FXZ harness"
+}
+
 func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, sessionKey string, err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	al.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, formatProcessingError(err))
+	botName := al.channelBotDisplayName(channel, chatID)
+	al.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, formatProcessingErrorForChannel(err, channel, botName))
 	return true
 }
 

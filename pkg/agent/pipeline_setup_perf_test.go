@@ -103,8 +103,59 @@ func TestInferSlashReportSkills_NaturalReportAndPolicyChannel(t *testing.T) {
 	}
 
 	enriched := enrichUserMessageForIntent("1578719025687433308", "cho repot chiều nay")
-	if !strings.Contains(enriched, "BẮT BUỘC gọi ĐỒNG THỜI") {
-		t.Fatalf("expected daily report completeness instruction, got %q", enriched)
+	if !strings.Contains(enriched, "MEMORY.md") {
+		t.Fatalf("expected daily report instruction to prioritize MEMORY.md, got %q", enriched)
+	}
+	if strings.Contains(enriched, "WaveLink/MemoStack") || strings.Contains(enriched, "thông số VPS + tunnels") {
+		t.Fatalf("daily report instruction must not hardcode override sections, got %q", enriched)
+	}
+}
+
+func TestMemoryLearningIntent_NotHijackedByDailyReport(t *testing.T) {
+	reg := tools.NewToolRegistry()
+	bm25 := tools.NewBM25SearchTool(reg, 25, 5)
+	reg.Register(bm25)
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_state_learn_memory", desc: "Learn preference and sync MEMORY.md"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_state_list_memories", desc: "List learned memories"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_state_forget_memory", desc: "Forget learned memory"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_vps_system_snapshot", desc: "Get VPS snapshot"})
+
+	msg := "Lưu lại daily report không cần thông tin server, các hạ tầng như wavelink, memostack, không cần sức khỏe server. Chỉ cần thời tiết, công việc, lịch, các MCP về jira lark."
+	lower := strings.ToLower(msg)
+	if !isMemoryLearningIntent(lower) {
+		t.Fatalf("expected memory learning intent for %q", msg)
+	}
+	if isDailyReportIntent("1578719025687433308", lower) {
+		t.Fatalf("memory learning message must NOT be hijacked by isDailyReportIntent")
+	}
+
+	ts := &turnState{
+		channel:     "discord",
+		chatID:      "1578719025687433308",
+		sessionKey:  "user-learn",
+		userMessage: msg,
+		agent:       &AgentInstance{Tools: reg},
+	}
+	prePromoteTurnTools(ts)
+	if _, ok := reg.Get("mcp_fxz_state_learn_memory"); !ok {
+		t.Fatalf("expected mcp_fxz_state_learn_memory to be pre-promoted on learning intent")
+	}
+	if _, ok := reg.Get("mcp_fxz_vps_system_snapshot"); ok {
+		t.Fatalf("unexpected vps snapshot pre-promotion on learning intent")
+	}
+
+	enriched := enrichUserMessageForIntent("1578719025687433308", msg)
+	if !strings.Contains(enriched, "state_learn_memory") {
+		t.Fatalf("expected learning directive requiring state_learn_memory, got %q", enriched)
+	}
+	if !requiresPrimaryModel(msg) {
+		t.Fatalf("expected memory learning message to require primary model")
+	}
+	if !requiresPrimaryModel("/morning") {
+		t.Fatalf("expected /morning slash command to require primary model")
+	}
+	if requiresPrimaryModel("chào bạn hôm nay thế nào") {
+		t.Fatalf("simple chat greeting should still allow light model routing")
 	}
 }
 
@@ -161,5 +212,104 @@ func TestScopeInteractiveHistory_FreshVsFollowUp(t *testing.T) {
 	gotCLI, clearedCLI := scopeInteractiveHistory(cliTS, history)
 	if clearedCLI || len(gotCLI) != len(history) {
 		t.Fatalf("expected non-discord channel untouched, got len=%d cleared=%v", len(gotCLI), clearedCLI)
+	}
+}
+
+func TestLarkChannel_NaturalChatWithoutDailyReport(t *testing.T) {
+	reg := tools.NewToolRegistry()
+	bm25 := tools.NewBM25SearchTool(reg, 25, 5)
+	reg.Register(bm25)
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_vps_system_snapshot", desc: "Get VPS snapshot"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_wl_get_stats", desc: "Get WaveLink stats"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_state_learn_memory", desc: "Learn durable user rule"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_gcal_list_events", desc: "List Google Calendar events"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_lark_get_study_schedule", desc: "Get Lark study schedule"})
+
+	// 1. Casual natural-language query on Lark gets full-answer MCP directive and no daily report prompts.
+	casual := enrichLarkNaturalChatMessage("hôm nay tình hình công việc thế nào")
+	if !strings.Contains(casual, "Kênh Lark dùng cho hỏi đáp") || !strings.Contains(casual, "KHÔNG tự động xuất báo cáo ngày") {
+		t.Fatalf("expected Lark natural-chat hint, got %q", casual)
+	}
+	if strings.Contains(casual, "BẮT BUỘC gọi công cụ state_learn_memory") {
+		t.Fatalf("casual message should not force memory learning")
+	}
+
+	// 2. Learning rule from Lark still enforces state_learn_memory.
+	learn := enrichLarkNaturalChatMessage("lưu lại tôi thích trả lời ngắn gọn")
+	if !strings.Contains(learn, "state_learn_memory") {
+		t.Fatalf("expected learning intent from Lark to enforce state_learn_memory, got %q", learn)
+	}
+
+	// 3. Natural schedule question on Lark pre-promotes calendar/study tools and forces primary model.
+	schedTS := &turnState{
+		channel:     "feishu",
+		chatID:      "oc_chat_1",
+		sessionKey:  "lark-schedule",
+		userMessage: "Cho lịch ngày hôm nay buổi tối",
+		agent:       &AgentInstance{Tools: reg},
+	}
+	prePromoteTurnTools(schedTS)
+	if _, ok := reg.Get("mcp_fxz_gcal_list_events"); !ok {
+		t.Fatalf("expected mcp_fxz_gcal_list_events pre-promoted for natural Lark schedule query")
+	}
+	if _, ok := reg.Get("mcp_fxz_lark_get_study_schedule"); !ok {
+		t.Fatalf("expected mcp_fxz_lark_get_study_schedule pre-promoted for natural Lark schedule query")
+	}
+	if _, ok := reg.Get("mcp_fxz_vps_system_snapshot"); ok {
+		t.Fatalf("Lark schedule turn must not pre-promote Discord VPS snapshot")
+	}
+	if !requiresPrimaryModel("Cho lịch ngày hôm nay buổi tối") {
+		t.Fatalf("natural MCP schedule query should require primary model")
+	}
+	if requiresPrimaryModel("Chào bạn") {
+		t.Fatalf("simple greeting should keep using light model")
+	}
+
+	// 4. Report-worded casual query on Lark STILL skips Discord daily report batch promotion.
+	ts := &turnState{
+		channel:     "feishu",
+		chatID:      "oc_chat_1",
+		sessionKey:  "lark-casual",
+		userMessage: "hôm nay báo cáo thế nào",
+		agent:       &AgentInstance{Tools: reg},
+	}
+	prePromoteTurnTools(ts)
+	if _, ok := reg.Get("mcp_fxz_vps_system_snapshot"); ok {
+		t.Fatalf("Lark casual turn should not pre-promote Discord daily report vps_system_snapshot")
+	}
+	if _, ok := reg.Get("mcp_fxz_wl_get_stats"); ok {
+		t.Fatalf("Lark casual turn should not pre-promote WaveLink report stats")
+	}
+}
+
+func TestSlackChannel_NaturalChatWithoutDailyReport(t *testing.T) {
+	reg := tools.NewToolRegistry()
+	bm25 := tools.NewBM25SearchTool(reg, 25, 5)
+	reg.Register(bm25)
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_vps_system_snapshot", desc: "Get VPS snapshot"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_gcal_list_events", desc: "List Google Calendar events"})
+	reg.RegisterHidden(&setupDummyHiddenTool{name: "mcp_fxz_jira_get_my_issues", desc: "List Jira issues"})
+
+	msg := enrichNaturalChatMessage("slack", "Hôm nay có lịch và công việc Jira nào không?")
+	if !strings.Contains(msg, "Kênh Slack dùng cho hỏi đáp") || !strings.Contains(msg, "KHÔNG tự động xuất báo cáo ngày") {
+		t.Fatalf("expected Slack natural-chat directive, got %q", msg)
+	}
+
+	schedTS := &turnState{
+		channel:     "slack",
+		chatID:      "D012345",
+		sessionKey:  "slack-dm",
+		userMessage: "Cho lịch ngày hôm nay và Jira",
+		agent:       &AgentInstance{Tools: reg},
+	}
+	prePromoteTurnTools(schedTS)
+	if _, ok := reg.Get("mcp_fxz_gcal_list_events"); !ok {
+		t.Fatalf("expected Google Calendar tool pre-promoted on Slack natural chat")
+	}
+	if _, ok := reg.Get("mcp_fxz_jira_get_my_issues"); !ok {
+		t.Fatalf("expected Jira tool pre-promoted on Slack natural chat")
+	}
+	if _, ok := reg.Get("mcp_fxz_vps_system_snapshot"); ok {
+		t.Fatalf("Slack casual query must not pre-promote Discord VPS snapshot")
 	}
 }

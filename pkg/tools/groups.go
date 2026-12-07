@@ -43,7 +43,8 @@ func InferToolDomain(toolName string) CapabilityDomain {
 		return DomainSecurityAndAdmin
 	case strings.Contains(lower, "vps_") || strings.Contains(lower, "np_") ||
 		strings.Contains(lower, "sys_get_vitals") || strings.Contains(lower, "sys_get_tunnel") ||
-		strings.Contains(lower, "http_check"):
+		strings.Contains(lower, "http_check") || strings.Contains(lower, "git_local_") ||
+		strings.Contains(lower, "sqlite_"):
 		return DomainInfrastructure
 	case strings.Contains(lower, "wl_") || strings.Contains(lower, "yt_") ||
 		strings.Contains(lower, "memo_") || strings.Contains(lower, "router_"):

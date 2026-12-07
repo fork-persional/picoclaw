@@ -298,7 +298,10 @@ turnLoop:
 				// ExecuteTools returned ControlBreak:
 				// - allResponsesHandled=true: finalize without DefaultResponse (exec.finalContent empty)
 				// - allResponsesHandled=false: coordinator applies DefaultResponse before finalize
-				if exec.allResponsesHandled {
+				if strings.TrimSpace(exec.directFinalContent) != "" {
+					finalContent = exec.directFinalContent
+					exec.allResponsesHandled = false
+				} else if exec.allResponsesHandled {
 					finalContent = ""
 				}
 				result, finalizeErr := pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
@@ -368,12 +371,58 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 	return turnResult{status: TurnEndStatusAborted}, nil
 }
 
+// requiresPrimaryModel returns true for turns that require accurate multi-tool
+// orchestration, durable state mutations (learning/updating preferences),
+// natural-language MCP lookups, or administrative slash commands where lightweight
+// models frequently hallucinate tool names or return overly terse summaries.
+func requiresPrimaryModel(userMsg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(userMsg))
+	if lower == "" {
+		return false
+	}
+	if isMemoryLearningIntent(lower) || isDailyReportIntent("", lower) || needsMCPToolOrchestration(lower) {
+		return true
+	}
+	primaryCmdPrefixes := []string{
+		"/morning", "/evening", "/daily-report", "/check-server",
+		"/pr-review", "/reflect", "/memory", "/forget",
+		"/vps-", "/np-", "/yt-", "/wl-", "/memo-", "/sec-", "/router-",
+	}
+	for _, p := range primaryCmdPrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func needsMCPToolOrchestration(lower string) bool {
+	return containsAnySubstr(
+		lower,
+		"lịch", "calendar", "học kỳ", "lớp học", "lịch thi", "hẹn", "sự kiện",
+		"jira", "lark", "gmail", "email", "mail", "thời tiết", "weather",
+		"memostack", "ghi chú", "wavelink", "youtube", "playlist",
+		"git", "commit", "diff", "pull request", "sqlite", "database",
+		"vps", "server", "ram", "cpu", "disk", "docker", "systemd",
+		"quota", "9router", "tunnel", "nodepilot", "phiên bản", "cập nhật mới nhất",
+		"http://", "https://",
+	)
+}
+
 func (al *AgentLoop) selectCandidates(
 	agent *AgentInstance,
 	userMsg string,
 	history []providers.Message,
 ) (candidates []providers.FallbackCandidate, model string, usedLight bool) {
 	if agent.Router == nil || len(agent.LightCandidates) == 0 {
+		return agent.Candidates, resolvedCandidateModel(agent.Candidates, agent.Model), false
+	}
+
+	if requiresPrimaryModel(userMsg) {
+		logger.DebugCF("agent", "Model routing: primary model forced for structured/learning turn",
+			map[string]any{
+				"agent_id": agent.ID,
+			})
 		return agent.Candidates, resolvedCandidateModel(agent.Candidates, agent.Model), false
 	}
 

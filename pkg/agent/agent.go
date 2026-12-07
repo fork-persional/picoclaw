@@ -60,6 +60,7 @@ type AgentLoop struct {
 	steering       *steeringQueue
 	pendingSkills  sync.Map
 	pendingStops   sync.Map
+	memoVotes      *memoVoteManager
 	mu             sync.RWMutex
 
 	// workerSem limits concurrent turn processing workers.
@@ -324,6 +325,9 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	if al.memoVotes != nil {
+		al.memoVotes.StopAll()
+	}
 	mcpManager := al.mcp.takeManager()
 
 	if mcpManager != nil {

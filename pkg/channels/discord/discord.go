@@ -176,6 +176,7 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 
 func (c *DiscordChannel) Stop(ctx context.Context) error {
 	logger.InfoC("discord", "Stopping Discord bot")
+	c.flushActiveStatusDisconnects()
 	c.SetRunning(false)
 
 	// Stop all typing goroutines before closing session

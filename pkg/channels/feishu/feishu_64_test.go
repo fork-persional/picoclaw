@@ -5,7 +5,9 @@ package feishu
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
@@ -434,5 +436,38 @@ func TestResetTrackedToolFeedbackAfterEditFailure_DismissesTrackedMessage(t *tes
 	}
 	if _, ok := ch.currentToolFeedbackMessage("chat-1"); ok {
 		t.Fatal("expected tracked tool feedback to be cleared after edit failure reset")
+	}
+}
+
+func TestFeishuPlaceholderAnim_StopsCleanlyBeforeFinalEdit(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		patches []string
+	)
+	ch := &FeishuChannel{
+		editRawFn: func(_ context.Context, messageID, content string) error {
+			mu.Lock()
+			patches = append(patches, messageID+":"+content)
+			mu.Unlock()
+			return nil
+		},
+	}
+
+	ch.startPlaceholderAnim("chat-1", "om_ph_1", normalizePlaceholderBase("Đang nhập..."), 15*time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
+
+	if err := ch.EditMessage(context.Background(), "chat-1", "om_ph_1", "Lịch hôm nay đầy đủ"); err != nil {
+		t.Fatalf("EditMessage failed: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(patches) < 2 {
+		t.Fatalf("expected animated patches before final edit, got %v", patches)
+	}
+	last := patches[len(patches)-1]
+	if last != "om_ph_1:Lịch hôm nay đầy đủ" {
+		t.Fatalf("expected final patch to be last without late animation overwrite, got %q (all=%v)", last, patches)
 	}
 }

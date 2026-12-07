@@ -10,6 +10,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"github.com/sipeed/picoclaw/pkg/channels"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
@@ -85,6 +86,11 @@ func friendlyToolPhase(nick, toolName string) (string, string) {
 	default:
 		return fmt.Sprintf("%s đang thực thi công cụ hỗ trợ...", nick), "Đang lấy dữ liệu để xử lý yêu cầu của bạn."
 	}
+}
+
+// BotDisplayName implements channels.BotNameProvider using the Discord guild nickname or bot username.
+func (c *DiscordChannel) BotDisplayName(chatID string) string {
+	return c.botDisplayName(c.guildIDForChat(chatID))
 }
 
 func (c *DiscordChannel) botDisplayName(guildID string) string {
@@ -386,6 +392,11 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 		st.mu.Lock()
 		if st.turnID == turnID && !st.finalized && st.messageID == "" {
 			st.messageID = msg.ID
+			if c.BaseChannel != nil {
+				if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
+					rec.RecordInflight("discord", chatID, msg.ID)
+				}
+			}
 		} else if st.finalized {
 			go func(id string) { _ = c.session.ChannelMessageDelete(chatID, id) }(msg.ID)
 		}
@@ -455,6 +466,11 @@ func (c *DiscordChannel) dismissStatusMessage(ctx context.Context, chatID string
 	st.finalized = true
 	st.mu.Unlock()
 
+	if c.BaseChannel != nil {
+		if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
+			rec.ClearInflight("discord", chatID)
+		}
+	}
 	if alreadyFinal {
 		return ""
 	}
@@ -464,4 +480,57 @@ func (c *DiscordChannel) dismissStatusMessage(ctx context.Context, chatID string
 		_ = c.session.ChannelMessageDelete(chatID, msgID, discordgo.WithContext(delCtx))
 	}
 	return replyTo
+}
+
+func (c *DiscordChannel) flushActiveStatusDisconnects() {
+	if c.session == nil {
+		return
+	}
+	type pendingStatus struct {
+		chatID  string
+		msgID   string
+		guildID string
+	}
+	c.statusMu.RLock()
+	var list []pendingStatus
+	for chatID, st := range c.statusStates {
+		if st == nil {
+			continue
+		}
+		st.mu.Lock()
+		if st.cleanupTimer != nil {
+			st.cleanupTimer.Stop()
+			st.cleanupTimer = nil
+		}
+		if !st.finalized && st.messageID != "" {
+			st.finalized = true
+			list = append(list, pendingStatus{
+				chatID:  chatID,
+				msgID:   st.messageID,
+				guildID: st.guildID,
+			})
+			st.messageID = ""
+		}
+		st.mu.Unlock()
+	}
+	c.statusMu.RUnlock()
+
+	if len(list) == 0 {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, item := range list {
+		gid := item.guildID
+		if gid == "" {
+			gid = c.guildIDForChat(item.chatID)
+		}
+		text := channels.FormatDisconnectFallbackMessage("discord", c.botDisplayName(gid))
+		edit := discordgo.NewMessageEdit(item.chatID, item.msgID).
+			SetContent(text).
+			SetEmbeds([]*discordgo.MessageEmbed{})
+		if _, err := c.session.ChannelMessageEditComplex(edit, discordgo.WithContext(opCtx)); err != nil {
+			_, _ = c.session.ChannelMessageSend(item.chatID, text, discordgo.WithContext(opCtx))
+		}
+	}
 }

@@ -121,7 +121,8 @@ type turnExecution struct {
 	currentTurnStart int
 
 	// Turn output
-	finalContent string
+	finalContent       string
+	directFinalContent string
 
 	// Iteration tracking
 	iteration              int

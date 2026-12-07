@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	slacksdk "github.com/slack-go/slack"
 
@@ -261,4 +263,49 @@ type slackUploadRecord struct {
 	File    string
 	Name    string
 	Title   string
+}
+
+func TestSlackPlaceholderAnim_StopsCleanlyBeforeFinalEdit(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		updates []string
+	)
+	ch := &SlackChannel{
+		BaseChannel: channels.NewBaseChannel("slack", nil, nil, nil),
+		bc: &config.Channel{
+			Type:        config.ChannelSlack,
+			Enabled:     true,
+			Placeholder: config.PlaceholderConfig{Enabled: true, Text: config.FlexibleStringSlice{"Đang nhập"}},
+		},
+		postPlaceholderFn: func(_ context.Context, channelID, threadTS, text string) (string, error) {
+			mu.Lock()
+			updates = append(updates, "post:"+channelID+":"+text)
+			mu.Unlock()
+			return "1700000000.000100", nil
+		},
+		updateTextFn: func(_ context.Context, channelID, ts, text string) error {
+			mu.Lock()
+			updates = append(updates, "update:"+channelID+":"+ts+":"+text)
+			mu.Unlock()
+			return nil
+		},
+	}
+
+	ch.startPlaceholderAnim("D123", "D123", "1700000000.000100", normalizeSlackPlaceholderBase("Đang nhập..."), 15*time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
+
+	if err := ch.EditMessage(context.Background(), "D123", "1700000000.000100", "Lịch hôm nay đầy đủ"); err != nil {
+		t.Fatalf("EditMessage failed: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(updates) < 2 {
+		t.Fatalf("expected animated updates before final edit, got %v", updates)
+	}
+	last := updates[len(updates)-1]
+	if last != "update:D123:1700000000.000100:Lịch hôm nay đầy đủ" {
+		t.Fatalf("expected final edit to be strictly last without late overwrite, got %q (all=%v)", last, updates)
+	}
 }

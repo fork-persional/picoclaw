@@ -157,6 +157,9 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 	cached := t.getOrBuildEngine()
 	if cached == nil {
 		logger.DebugCF("discovery", "BM25 search: no hidden tools available", nil)
+		if visible := t.searchVisibleTools(query, groupFilter, t.maxSearchResults); len(visible) > 0 {
+			return formatVisibleFallbackResponse(visible)
+		}
 		return SilentResult("No tools found matching the query.")
 	}
 
@@ -171,6 +174,9 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 	ranked := cached.engine.Search(query, searchLimit)
 	if len(ranked) == 0 {
 		logger.DebugCF("discovery", "BM25 search: no matches", map[string]any{"query": query, "group": groupFilter})
+		if visible := t.searchVisibleTools(query, groupFilter, t.maxSearchResults); len(visible) > 0 {
+			return formatVisibleFallbackResponse(visible)
+		}
 		return SilentResult("No tools found matching the query.")
 	}
 
@@ -189,11 +195,87 @@ func (t *BM25SearchTool) Execute(ctx context.Context, args map[string]any) *Tool
 		}
 	}
 	if len(results) == 0 {
+		if visible := t.searchVisibleTools(query, groupFilter, t.maxSearchResults); len(visible) > 0 {
+			return formatVisibleFallbackResponse(visible)
+		}
 		return SilentResult("No tools found matching the query in group " + groupFilter + ".")
 	}
 
 	logger.InfoCF("discovery", "BM25 search completed", map[string]any{"query": query, "group": groupFilter, "results": len(results)})
 	return formatDiscoveryResponse(t.registry, results, t.ttl)
+}
+
+// searchVisibleTools finds already-visible (core or promoted) tools matching the
+// query tokens. This prevents models from assuming a core eager tool (such as
+// mcp_git-sys_sys_get_weather) does not exist when hidden-only search returns 0.
+func (t *BM25SearchTool) searchVisibleTools(query, groupFilter string, maxResults int) []ToolSearchResult {
+	if t == nil || t.registry == nil || maxResults <= 0 {
+		return nil
+	}
+	tokens := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+	if len(tokens) == 0 {
+		return nil
+	}
+
+	t.registry.mu.RLock()
+	defer t.registry.mu.RUnlock()
+
+	var out []ToolSearchResult
+	for _, name := range t.registry.sortedToolNames() {
+		entry := t.registry.tools[name]
+		if entry == nil || entry.Tool == nil {
+			continue
+		}
+		if t.registry.disabledDomains[entry.Domain] {
+			continue
+		}
+		// Only inspect tools currently visible to the LLM (core or promoted).
+		if !entry.IsCore && entry.TTL <= 0 {
+			continue
+		}
+		if name == BM25SearchToolName || name == RegexSearchToolName {
+			continue
+		}
+		if groupFilter != "" && string(entry.Domain) != groupFilter {
+			continue
+		}
+		desc := entry.Tool.Description()
+		haystack := strings.ToLower(name + " " + desc)
+		matched := false
+		for _, tok := range tokens {
+			if len(tok) < 2 {
+				continue
+			}
+			if strings.Contains(haystack, tok) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			out = append(out, ToolSearchResult{
+				Name:        name,
+				Description: desc,
+				Domain:      string(entry.Domain),
+			})
+			if len(out) >= maxResults {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func formatVisibleFallbackResponse(visible []ToolSearchResult) *ToolResult {
+	b, err := json.Marshal(visible)
+	if err != nil {
+		return SilentResult("Matching tools are already available in your tool list.")
+	}
+	return SilentResult(fmt.Sprintf(
+		"No hidden tools matched, but these ALREADY AVAILABLE tools match your query (call them directly using their exact names): %s",
+		string(b),
+	))
 }
 
 // PrePromote runs a zero-LLM local BM25 lookup and unlocks matching hidden tools

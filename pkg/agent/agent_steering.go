@@ -4,21 +4,54 @@ package agent
 
 import (
 	"context"
+	"runtime/debug"
+	"strings"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
+
+func (al *AgentLoop) recoverTurnPanic(msg bus.InboundMessage, recovered any) {
+	if recovered == nil {
+		return
+	}
+	logger.ErrorCF("agent", "Recovered panic during message processing", map[string]any{
+		"channel": msg.Channel,
+		"chat_id": msg.ChatID,
+		"panic":   recovered,
+		"stack":   string(debug.Stack()),
+	})
+	if strings.TrimSpace(msg.Channel) != "" && strings.TrimSpace(msg.ChatID) != "" {
+		fbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		botName := al.channelBotDisplayName(msg.Channel, msg.ChatID)
+		al.PublishResponseIfNeeded(fbCtx, msg.Channel, msg.ChatID, msg.SessionKey,
+			channels.FormatDisconnectFallbackMessage(msg.Channel, botName))
+	}
+}
 
 func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMessage) {
 	if al.channelManager != nil {
 		defer al.channelManager.InvokeTypingStop(msg.Channel, msg.ChatID)
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			al.recoverTurnPanic(msg, r)
+		}
+	}()
 
 	response, err := al.processMessage(ctx, msg)
 	al.publishResponseOrError(ctx, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
 }
 
 func (al *AgentLoop) runTurnWithSteering(ctx context.Context, initialMsg bus.InboundMessage) {
+	defer func() {
+		if r := recover(); r != nil {
+			al.recoverTurnPanic(initialMsg, r)
+		}
+	}()
 	// Process the initial message
 	response, err := al.processMessage(ctx, initialMsg)
 	if err != nil {

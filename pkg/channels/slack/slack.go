@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -21,16 +22,30 @@ import (
 
 type SlackChannel struct {
 	*channels.BaseChannel
-	config       *config.SlackSettings
-	api          *slack.Client
-	socketClient *socketmode.Client
-	botUserID    string
-	teamID       string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	pendingAcks  sync.Map
-	uploadFileFn func(context.Context, slack.UploadFileParameters) error
-	postTextFn   func(context.Context, string, string, string) error
+	bc                *config.Channel
+	config            *config.SlackSettings
+	api               *slack.Client
+	socketClient      *socketmode.Client
+	botUserID         string
+	botName           string
+	teamID            string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	pendingAcks       sync.Map
+	uploadFileFn      func(context.Context, slack.UploadFileParameters) error
+	postTextFn        func(context.Context, string, string, string) error
+	postPlaceholderFn func(context.Context, string, string, string) (string, error)
+	updateTextFn      func(context.Context, string, string, string) error
+	deleteMsgFn       func(context.Context, string, string) error
+
+	placeholderAnimMu sync.Mutex
+	placeholderAnims  map[string]*slackPlaceholderAnim
+}
+
+type slackPlaceholderAnim struct {
+	messageTS string
+	cancel    context.CancelFunc
+	done      chan struct{}
 }
 
 type slackMessageRef struct {
@@ -60,8 +75,9 @@ func NewSlackChannel(
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
 	)
 
-	return &SlackChannel{
+	ch := &SlackChannel{
 		BaseChannel:  base,
+		bc:           bc,
 		config:       cfg,
 		api:          api,
 		socketClient: socketClient,
@@ -77,7 +93,25 @@ func NewSlackChannel(
 			_, _, err := api.PostMessageContext(ctx, channelID, opts...)
 			return err
 		},
-	}, nil
+		postPlaceholderFn: func(ctx context.Context, channelID, threadTS, text string) (string, error) {
+			opts := []slack.MsgOption{slack.MsgOptionText(text, false)}
+			if threadTS != "" {
+				opts = append(opts, slack.MsgOptionTS(threadTS))
+			}
+			_, ts, err := api.PostMessageContext(ctx, channelID, opts...)
+			return ts, err
+		},
+		updateTextFn: func(ctx context.Context, channelID, ts, text string) error {
+			_, _, _, err := api.UpdateMessageContext(ctx, channelID, ts, slack.MsgOptionText(text, false))
+			return err
+		},
+		deleteMsgFn: func(ctx context.Context, channelID, ts string) error {
+			_, _, err := api.DeleteMessageContext(ctx, channelID, ts)
+			return err
+		},
+	}
+	ch.SetOwner(ch)
+	return ch, nil
 }
 
 func (c *SlackChannel) Start(ctx context.Context) error {
@@ -90,10 +124,12 @@ func (c *SlackChannel) Start(ctx context.Context) error {
 		return fmt.Errorf("slack auth test failed: %w", err)
 	}
 	c.botUserID = authResp.UserID
+	c.botName = strings.TrimSpace(authResp.User)
 	c.teamID = authResp.TeamID
 
 	logger.InfoCF("slack", "Slack bot connected", map[string]any{
 		"bot_user_id": c.botUserID,
+		"bot_name":    c.botName,
 		"team":        authResp.Team,
 	})
 
@@ -114,12 +150,21 @@ func (c *SlackChannel) Start(ctx context.Context) error {
 	return nil
 }
 
+// BotDisplayName returns the resolved Slack bot display name for disconnect UI.
+func (c *SlackChannel) BotDisplayName(_ string) string {
+	if c != nil && strings.TrimSpace(c.botName) != "" {
+		return strings.TrimSpace(c.botName)
+	}
+	return "Harness"
+}
+
 func (c *SlackChannel) Stop(ctx context.Context) error {
 	logger.InfoC("slack", "Stopping Slack channel")
 
 	if c.cancel != nil {
 		c.cancel()
 	}
+	c.stopAllPlaceholderAnims()
 
 	c.SetRunning(false)
 	logger.InfoC("slack", "Slack channel stopped")
@@ -135,6 +180,7 @@ func (c *SlackChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]str
 	if channelID == "" {
 		return nil, fmt.Errorf("invalid slack chat ID: %s", msg.ChatID)
 	}
+	c.stopPlaceholderAnim(deliveryChatID)
 
 	opts := []slack.MsgOption{
 		slack.MsgOptionText(msg.Content, false),
@@ -170,6 +216,194 @@ func (c *SlackChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]str
 	})
 
 	return []string{ts}, nil
+}
+
+// SendPlaceholder implements channels.PlaceholderCapable with an animated 3-dot indicator.
+func (c *SlackChannel) SendPlaceholder(ctx context.Context, chatID string) (string, error) {
+	if c.bc == nil || !c.bc.Placeholder.Enabled {
+		return "", nil
+	}
+	channelID, threadTS := parseSlackChatID(chatID)
+	if channelID == "" {
+		return "", nil
+	}
+
+	baseLabel := normalizeSlackPlaceholderBase(c.bc.Placeholder.GetRandomText())
+	ts, err := c.postPlaceholder(ctx, channelID, threadTS, formatSlackPlaceholderFrame(baseLabel, "."))
+	if err != nil {
+		return "", err
+	}
+	if ts != "" {
+		c.startPlaceholderAnim(chatID, channelID, ts, baseLabel, 1500*time.Millisecond)
+	}
+	return ts, nil
+}
+
+// EditMessage implements channels.MessageEditor so placeholders are replaced in place.
+func (c *SlackChannel) EditMessage(ctx context.Context, chatID, messageID, content string) error {
+	c.stopPlaceholderAnim(chatID)
+	channelID, _ := parseSlackChatID(chatID)
+	if channelID == "" || strings.TrimSpace(messageID) == "" {
+		return fmt.Errorf("invalid slack edit target: chat=%q msg=%q", chatID, messageID)
+	}
+	if err := c.updateText(ctx, channelID, messageID, content); err != nil {
+		return fmt.Errorf("slack edit: %w", err)
+	}
+	if ref, ok := c.pendingAcks.LoadAndDelete(chatID); ok {
+		if msgRef, ok := ref.(slackMessageRef); ok && c.api != nil {
+			_ = c.api.AddReaction("white_check_mark", slack.ItemRef{
+				Channel:   msgRef.ChannelID,
+				Timestamp: msgRef.Timestamp,
+			})
+		}
+	}
+	return nil
+}
+
+// DeleteMessage implements channels.MessageDeleter.
+func (c *SlackChannel) DeleteMessage(ctx context.Context, chatID, messageID string) error {
+	c.stopPlaceholderAnim(chatID)
+	channelID, _ := parseSlackChatID(chatID)
+	if channelID == "" || strings.TrimSpace(messageID) == "" {
+		return nil
+	}
+	return c.deleteMsg(ctx, channelID, messageID)
+}
+
+func (c *SlackChannel) postPlaceholder(ctx context.Context, channelID, threadTS, text string) (string, error) {
+	if c.postPlaceholderFn != nil {
+		return c.postPlaceholderFn(ctx, channelID, threadTS, text)
+	}
+	if c.api == nil {
+		return "", fmt.Errorf("slack client not initialized")
+	}
+	opts := []slack.MsgOption{slack.MsgOptionText(text, false)}
+	if threadTS != "" {
+		opts = append(opts, slack.MsgOptionTS(threadTS))
+	}
+	_, ts, err := c.api.PostMessageContext(ctx, channelID, opts...)
+	return ts, err
+}
+
+func (c *SlackChannel) updateText(ctx context.Context, channelID, ts, text string) error {
+	if c.updateTextFn != nil {
+		return c.updateTextFn(ctx, channelID, ts, text)
+	}
+	if c.api == nil {
+		return fmt.Errorf("slack client not initialized")
+	}
+	_, _, _, err := c.api.UpdateMessageContext(ctx, channelID, ts, slack.MsgOptionText(text, false))
+	return err
+}
+
+func (c *SlackChannel) deleteMsg(ctx context.Context, channelID, ts string) error {
+	if c.deleteMsgFn != nil {
+		return c.deleteMsgFn(ctx, channelID, ts)
+	}
+	if c.api == nil {
+		return nil
+	}
+	_, _, err := c.api.DeleteMessageContext(ctx, channelID, ts)
+	return err
+}
+
+func normalizeSlackPlaceholderBase(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimRight(s, ".… ")
+	if s == "" {
+		return "Đang nhập"
+	}
+	return s
+}
+
+func formatSlackPlaceholderFrame(baseLabel, dots string) string {
+	return "_" + baseLabel + " " + dots + "_"
+}
+
+func (c *SlackChannel) startPlaceholderAnim(chatID, channelID, messageTS, baseLabel string, interval time.Duration) {
+	chatID = strings.TrimSpace(chatID)
+	channelID = strings.TrimSpace(channelID)
+	messageTS = strings.TrimSpace(messageTS)
+	if chatID == "" || channelID == "" || messageTS == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = 1500 * time.Millisecond
+	}
+
+	c.stopPlaceholderAnim(chatID)
+
+	animCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	anim := &slackPlaceholderAnim{
+		messageTS: messageTS,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
+
+	c.placeholderAnimMu.Lock()
+	if c.placeholderAnims == nil {
+		c.placeholderAnims = make(map[string]*slackPlaceholderAnim)
+	}
+	c.placeholderAnims[chatID] = anim
+	c.placeholderAnimMu.Unlock()
+
+	go func() {
+		defer close(anim.done)
+		defer cancel()
+		frames := []string{"..", "...", "."}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		idx := 0
+		for {
+			select {
+			case <-animCtx.Done():
+				return
+			case <-ticker.C:
+				frame := frames[idx%len(frames)]
+				idx++
+				callCtx, callCancel := context.WithTimeout(animCtx, 5*time.Second)
+				err := c.updateText(callCtx, channelID, messageTS, formatSlackPlaceholderFrame(baseLabel, frame))
+				callCancel()
+				if err != nil || animCtx.Err() != nil {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (c *SlackChannel) stopPlaceholderAnim(chatID string) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return
+	}
+	c.placeholderAnimMu.Lock()
+	anim := c.placeholderAnims[chatID]
+	delete(c.placeholderAnims, chatID)
+	c.placeholderAnimMu.Unlock()
+	if anim == nil {
+		return
+	}
+	anim.cancel()
+	<-anim.done
+}
+
+func (c *SlackChannel) stopAllPlaceholderAnims() {
+	c.placeholderAnimMu.Lock()
+	if len(c.placeholderAnims) == 0 {
+		c.placeholderAnimMu.Unlock()
+		return
+	}
+	all := make([]*slackPlaceholderAnim, 0, len(c.placeholderAnims))
+	for chatID, anim := range c.placeholderAnims {
+		all = append(all, anim)
+		delete(c.placeholderAnims, chatID)
+	}
+	c.placeholderAnimMu.Unlock()
+	for _, anim := range all {
+		anim.cancel()
+		<-anim.done
+	}
 }
 
 // SendMedia implements the channels.MediaSender interface.

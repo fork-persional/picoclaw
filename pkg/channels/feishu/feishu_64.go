@@ -45,6 +45,7 @@ type FeishuChannel struct {
 	tokenCache *tokenCache // custom cache that supports invalidation
 
 	botOpenID    atomic.Value // stores string; populated lazily for @mention detection
+	botAppName   atomic.Value // stores string; resolved from bot/v3/info for UI status/disconnect
 	messageCache sync.Map     // caches fetched messages (messageID -> *larkim.Message)
 
 	mu     sync.Mutex
@@ -54,6 +55,16 @@ type FeishuChannel struct {
 	deleteMessageFn func(context.Context, string, string) error
 	sendMediaPartFn func(context.Context, string, bus.MediaPart, media.MediaStore) error
 	sendTextFn      func(context.Context, string, string) (string, error)
+	editRawFn       func(context.Context, string, string) error
+
+	placeholderAnimMu sync.Mutex
+	placeholderAnims  map[string]*feishuPlaceholderAnim
+}
+
+type feishuPlaceholderAnim struct {
+	messageID string
+	cancel    context.CancelFunc
+	done      chan struct{}
 }
 
 type cachedMessage struct {
@@ -82,6 +93,7 @@ func NewFeishuChannel(bc *config.Channel, cfg *config.FeishuSettings, bus *bus.M
 	ch.deleteMessageFn = ch.deleteMessageAPI
 	ch.sendMediaPartFn = ch.sendMediaPart
 	ch.sendTextFn = ch.sendText
+	ch.editRawFn = ch.editMessageRaw
 	ch.progress = channels.NewToolFeedbackAnimator(ch.EditMessage)
 	ch.SetOwner(ch)
 	return ch, nil
@@ -144,6 +156,7 @@ func (c *FeishuChannel) Stop(ctx context.Context) error {
 	if c.progress != nil {
 		c.progress.StopAll()
 	}
+	c.stopAllPlaceholderAnims()
 
 	c.SetRunning(false)
 	logger.InfoC("feishu", "Feishu channel stopped")
@@ -160,6 +173,8 @@ func (c *FeishuChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 	if msg.ChatID == "" {
 		return nil, fmt.Errorf("chat ID is empty: %w", channels.ErrSendFailed)
 	}
+
+	c.stopPlaceholderAnim(msg.ChatID)
 
 	isToolFeedback := outboundMessageIsToolFeedback(msg)
 	if isToolFeedback {
@@ -242,8 +257,20 @@ func (c *FeishuChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 }
 
 // EditMessage implements channels.MessageEditor.
-// Uses Message.Patch to update an interactive card message.
+// Stops any active typing placeholder animation first, then patches the card content.
 func (c *FeishuChannel) EditMessage(ctx context.Context, chatID, messageID, content string) error {
+	c.stopPlaceholderAnim(chatID)
+	return c.patchCardRaw(ctx, messageID, content)
+}
+
+func (c *FeishuChannel) patchCardRaw(ctx context.Context, messageID, content string) error {
+	if c.editRawFn != nil {
+		return c.editRawFn(ctx, messageID, content)
+	}
+	return c.editMessageRaw(ctx, messageID, content)
+}
+
+func (c *FeishuChannel) editMessageRaw(ctx context.Context, messageID, content string) error {
 	cardContent, err := buildMarkdownCard(content)
 	if err != nil {
 		return fmt.Errorf("feishu edit: card build failed: %w", err)
@@ -291,7 +318,7 @@ func (c *FeishuChannel) deleteMessageAPI(ctx context.Context, chatID, messageID 
 }
 
 // SendPlaceholder implements channels.PlaceholderCapable.
-// Sends an interactive card with placeholder text and returns its message ID.
+// Sends an interactive card with an animated 3-dot typing indicator and returns its message ID.
 func (c *FeishuChannel) SendPlaceholder(ctx context.Context, chatID string) (string, error) {
 	if !c.bc.Placeholder.Enabled {
 		logger.DebugCF("feishu", "Placeholder disabled, skipping", map[string]any{
@@ -300,9 +327,10 @@ func (c *FeishuChannel) SendPlaceholder(ctx context.Context, chatID string) (str
 		return "", nil
 	}
 
-	text := c.bc.Placeholder.GetRandomText()
+	baseLabel := normalizePlaceholderBase(c.bc.Placeholder.GetRandomText())
+	initialCardText := formatPlaceholderFrame(baseLabel, ".")
 
-	cardContent, err := buildMarkdownCard(text)
+	cardContent, err := buildMarkdownCard(initialCardText)
 	if err != nil {
 		return "", fmt.Errorf("feishu placeholder: card build failed: %w", err)
 	}
@@ -326,9 +354,111 @@ func (c *FeishuChannel) SendPlaceholder(ctx context.Context, chatID string) (str
 	}
 
 	if resp.Data != nil && resp.Data.MessageId != nil {
-		return *resp.Data.MessageId, nil
+		msgID := *resp.Data.MessageId
+		if msgID != "" {
+			c.startPlaceholderAnim(chatID, msgID, baseLabel, 1500*time.Millisecond)
+		}
+		return msgID, nil
 	}
 	return "", nil
+}
+
+func normalizePlaceholderBase(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimRight(s, ".… ")
+	if s == "" {
+		return "Đang nhập"
+	}
+	return s
+}
+
+func formatPlaceholderFrame(baseLabel, dots string) string {
+	return "*" + baseLabel + " " + dots + "*"
+}
+
+func (c *FeishuChannel) startPlaceholderAnim(chatID, messageID, baseLabel string, interval time.Duration) {
+	chatID = strings.TrimSpace(chatID)
+	messageID = strings.TrimSpace(messageID)
+	if chatID == "" || messageID == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = 1500 * time.Millisecond
+	}
+
+	c.stopPlaceholderAnim(chatID)
+
+	animCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	anim := &feishuPlaceholderAnim{
+		messageID: messageID,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
+
+	c.placeholderAnimMu.Lock()
+	if c.placeholderAnims == nil {
+		c.placeholderAnims = make(map[string]*feishuPlaceholderAnim)
+	}
+	c.placeholderAnims[chatID] = anim
+	c.placeholderAnimMu.Unlock()
+
+	go func() {
+		defer close(anim.done)
+		defer cancel()
+		frames := []string{"..", "...", "."}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		idx := 0
+		for {
+			select {
+			case <-animCtx.Done():
+				return
+			case <-ticker.C:
+				frame := frames[idx%len(frames)]
+				idx++
+				callCtx, callCancel := context.WithTimeout(animCtx, 5*time.Second)
+				err := c.patchCardRaw(callCtx, messageID, formatPlaceholderFrame(baseLabel, frame))
+				callCancel()
+				if err != nil || animCtx.Err() != nil {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (c *FeishuChannel) stopPlaceholderAnim(chatID string) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return
+	}
+	c.placeholderAnimMu.Lock()
+	anim := c.placeholderAnims[chatID]
+	delete(c.placeholderAnims, chatID)
+	c.placeholderAnimMu.Unlock()
+	if anim == nil {
+		return
+	}
+	anim.cancel()
+	<-anim.done
+}
+
+func (c *FeishuChannel) stopAllPlaceholderAnims() {
+	c.placeholderAnimMu.Lock()
+	if len(c.placeholderAnims) == 0 {
+		c.placeholderAnimMu.Unlock()
+		return
+	}
+	all := make([]*feishuPlaceholderAnim, 0, len(c.placeholderAnims))
+	for chatID, anim := range c.placeholderAnims {
+		all = append(all, anim)
+		delete(c.placeholderAnims, chatID)
+	}
+	c.placeholderAnimMu.Unlock()
+	for _, anim := range all {
+		anim.cancel()
+		<-anim.done
+	}
 }
 
 func outboundMessageIsToolFeedback(msg bus.OutboundMessage) bool {
@@ -719,7 +849,8 @@ func (c *FeishuChannel) fetchBotOpenID(ctx context.Context) error {
 	var result struct {
 		Code int `json:"code"`
 		Bot  struct {
-			OpenID string `json:"open_id"`
+			OpenID  string `json:"open_id"`
+			AppName string `json:"app_name"`
 		} `json:"bot"`
 	}
 	if err := json.Unmarshal(resp.RawBody, &result); err != nil {
@@ -734,10 +865,27 @@ func (c *FeishuChannel) fetchBotOpenID(ctx context.Context) error {
 	}
 
 	c.botOpenID.Store(result.Bot.OpenID)
+	if appName := strings.TrimSpace(result.Bot.AppName); appName != "" {
+		c.botAppName.Store(appName)
+	}
 	logger.InfoCF("feishu", "Fetched bot open_id from API", map[string]any{
-		"open_id": result.Bot.OpenID,
+		"open_id":  result.Bot.OpenID,
+		"app_name": strings.TrimSpace(result.Bot.AppName),
 	})
 	return nil
+}
+
+// BotDisplayName returns the resolved Lark/Feishu app name for disconnect/status UI.
+func (c *FeishuChannel) BotDisplayName(_ string) string {
+	if c == nil {
+		return ""
+	}
+	if v := c.botAppName.Load(); v != nil {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return "Harness"
 }
 
 // isBotMentioned checks if the bot was @mentioned in the message.

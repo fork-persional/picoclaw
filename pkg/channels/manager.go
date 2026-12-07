@@ -96,7 +96,8 @@ type Manager struct {
 	httpServer                *http.Server
 	httpListeners             []net.Listener
 	mu                        sync.RWMutex
-	placeholders              sync.Map          // "channel:chatID" → placeholderID (string)
+	placeholders              sync.Map // "channel:chatID" → placeholderID (string)
+	inflight                  *inflightJournal
 	typingStops               sync.Map          // "channel:chatID" → func()
 	reactionUndos             sync.Map          // "channel:chatID" → reactionEntry
 	streamActive              sync.Map          // streamSuppressionKey → true (set when streamer.Finalize sent the message)
@@ -310,6 +311,7 @@ func (m *Manager) toolFeedbackSeparateMessagesEnabled() bool {
 func (m *Manager) RecordPlaceholder(channel, chatID, placeholderID string) {
 	key := channel + ":" + chatID
 	m.placeholders.Store(key, placeholderEntry{id: placeholderID, createdAt: time.Now()})
+	m.RecordInflight(channel, chatID, placeholderID)
 }
 
 // SendPlaceholder sends a "Thinking…" placeholder for the given channel/chatID
@@ -451,6 +453,7 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 
 	if !isAuxiliaryMessage {
 		m.streamAuxiliaryTombstones.Delete(streamKey)
+		m.ClearInflight(name, chatID)
 	}
 
 	if separateToolFeedbackMessages {
@@ -459,6 +462,7 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 
 	// 5. Try editing placeholder
 	if v, loaded := m.placeholders.LoadAndDelete(key); loaded {
+		m.ClearInflight(name, chatID)
 		if entry, ok := v.(placeholderEntry); ok && entry.id != "" {
 			if isToolFeedback && separateToolFeedbackMessages {
 				if deleter, ok := ch.(MessageDeleter); ok {
@@ -539,6 +543,7 @@ func (m *Manager) preSendMedia(ctx context.Context, name string, msg bus.Outboun
 	}
 
 	// 4. Delete placeholder if present.
+	m.ClearInflight(name, chatID)
 	if v, loaded := m.placeholders.LoadAndDelete(key); loaded {
 		if entry, ok := v.(placeholderEntry); ok && entry.id != "" {
 			if deleter, ok := ch.(MessageDeleter); ok {
@@ -554,12 +559,17 @@ func NewManager(
 	store media.MediaStore,
 	opts ...ManagerOption,
 ) (*Manager, error) {
+	workspaceDir := ""
+	if cfg != nil {
+		workspaceDir = cfg.WorkspacePath()
+	}
 	m := &Manager{
 		channels:      make(map[string]Channel),
 		workers:       make(map[string]*channelWorker),
 		bus:           messageBus,
 		config:        cfg,
 		mediaStore:    store,
+		inflight:      newInflightJournal(defaultInflightJournalPath("", workspaceDir)),
 		channelHashes: make(map[string]string),
 	}
 	for _, opt := range opts {
@@ -651,6 +661,7 @@ func (m *Manager) GetStreamer(ctx context.Context, channelName, chatID, sessionK
 			)
 		}
 		if v, loaded := m.placeholders.LoadAndDelete(placeholderKey); loaded {
+			m.ClearInflight(channelName, chatID)
 			if entry, ok := v.(placeholderEntry); ok && entry.id != "" {
 				if deleter, ok := ch.(MessageDeleter); ok {
 					deleter.DeleteMessage(finalizeCtx, chatID, entry.id) // best effort
@@ -1359,6 +1370,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		"failed":  len(failedNames),
 		"total":   len(m.channels),
 	})
+	m.recoverCrashedInflightTurnsLocked(ctx)
 	return nil
 }
 
@@ -1409,6 +1421,9 @@ func (m *Manager) StopAll(ctx context.Context) error {
 			<-w.mediaDone
 		}
 	}
+
+	// Flush disconnect fallback messages BEFORE stopping channels
+	m.flushInflightDisconnectsLocked()
 
 	// Stop all channels
 	for name, channel := range m.channels {

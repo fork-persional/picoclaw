@@ -84,3 +84,19 @@ func TestDomainGrouping_CollisionIsolationAndScale(t *testing.T) {
 		t.Fatalf("expected >=4 domains, got %+v", domains)
 	}
 }
+
+func TestBM25Search_FallsBackToAlreadyVisibleTools(t *testing.T) {
+	reg := NewToolRegistry()
+	bm25 := NewBM25SearchTool(reg, 25, 5)
+	reg.Register(bm25)
+	reg.Register(&funcTestTool{name: "mcp_git-sys_sys_get_weather", desc: "Open-Meteo weather forecast"})
+	reg.RegisterHidden(&funcTestTool{name: "mcp_fxz_jira_get_my_issues", desc: "Get Jira issues"})
+
+	res := bm25.Execute(context.Background(), map[string]any{"query": "weather"})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	if !strings.Contains(res.ForLLM, "mcp_git-sys_sys_get_weather") {
+		t.Fatalf("expected visible fallback to mention mcp_git-sys_sys_get_weather, got %q", res.ForLLM)
+	}
+}

@@ -42,13 +42,20 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		history = scopedHistory
 	}
 
-	ts.activeSkills = inferSlashReportSkills(ts.chatID, ts.userMessage, ts.activeSkills)
+	if !isNaturalChatChannel(ts.channel) {
+		ts.activeSkills = inferSlashReportSkills(ts.chatID, ts.userMessage, ts.activeSkills)
+	}
 	contextualSkills := ts.activeSkills
 	if ts.agent.ContextBuilder != nil {
 		contextualSkills = ts.agent.ContextBuilder.ResolveActiveSkillsForContext(ts.activeSkills)
 	}
 	ts.recordSkillContextSnapshot(skillContextTriggerInitialBuild, contextualSkills)
-	effectiveUserMsg := enrichUserMessageForIntent(ts.chatID, ts.userMessage)
+	var effectiveUserMsg string
+	if isNaturalChatChannel(ts.channel) {
+		effectiveUserMsg = enrichNaturalChatMessage(ts.channel, ts.userMessage)
+	} else {
+		effectiveUserMsg = enrichUserMessageForIntent(ts.chatID, ts.userMessage)
+	}
 	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, effectiveUserMsg, ts.media, cfg)
 	initialPromptReq.ActiveSkills = append([]string(nil), contextualSkills...)
 	messages := ts.agent.ContextBuilder.BuildMessagesFromPrompt(initialPromptReq)
@@ -212,6 +219,9 @@ func inferSlashReportSkills(chatID, userMessage string, existing []string) []str
 }
 
 func isChannelReportRequest(chatID, lowerMsg string) bool {
+	if isMemoryLearningIntent(lowerMsg) {
+		return false
+	}
 	chName := discordPolicyChannelName(chatID)
 	switch chName {
 	case "#daily-report", "#check-server", "#vps-ops", "#reivew-pr", "#review-pr", "#lich-va-mail", "#wavelink", "#memostack", "#nodepilot", "#thong-bao":
@@ -221,7 +231,38 @@ func isChannelReportRequest(chatID, lowerMsg string) bool {
 	}
 }
 
+// isMemoryLearningIntent detects when the user is teaching, updating, or deleting
+// a durable rule/preference (e.g. "Lưu lại daily report không cần...", "Từ giờ bỏ mục...").
+// Explicit report slash commands (/morning, /evening, /daily-report) are excluded so
+// they always execute reports rather than being treated as rule edits.
+func isMemoryLearningIntent(lowerMsg string) bool {
+	trimmed := strings.TrimSpace(lowerMsg)
+	if trimmed == "" {
+		return false
+	}
+	for _, cmd := range []string{"/morning", "/evening", "/daily-report", "/check-server", "/weather", "/quota", "/jira", "/lark", "/pr-review", "/wl-stats", "/yt-list"} {
+		if trimmed == cmd || strings.HasPrefix(trimmed, cmd+" ") {
+			return false
+		}
+	}
+	if strings.HasPrefix(trimmed, "/forget") || strings.HasPrefix(trimmed, "/reflect") {
+		return true
+	}
+	return containsAnySubstr(
+		trimmed,
+		"lưu lại", "ghi nhớ", "nhớ giúp", "nhớ rằng", "hãy nhớ", "lưu quy tắc",
+		"cập nhật quy tắc", "quy tắc mới", "đổi quy tắc", "sửa quy tắc",
+		"đổi mẫu", "sửa mẫu", "cập nhật mẫu", "thay đổi mẫu",
+		"từ giờ", "từ nay", "từ bây giờ", "lần sau nhớ", "sau này nhớ",
+		"quên quy tắc", "xóa quy tắc", "bỏ quy tắc",
+		"không cần thông tin", "không cần mục", "bỏ mục", "chỉ giữ mục",
+	)
+}
+
 func isDailyReportIntent(chatID, lowerMsg string) bool {
+	if isMemoryLearningIntent(lowerMsg) {
+		return false
+	}
 	if containsAnySubstr(lowerMsg, "/daily-report", "/morning", "/evening", "daily report", "báo cáo", "repot", "report", "bản tin", "tổng hợp hôm nay") {
 		return true
 	}
@@ -243,16 +284,66 @@ func enrichUserMessageForIntent(chatID, userMessage string) string {
 	}
 	lower := strings.ToLower(trimmed)
 	var notes []string
-	if isDailyReportIntent(chatID, lower) {
-		notes = append(notes, "[Hướng dẫn hệ thống cho báo cáo ngày: BẮT BUỘC gọi ĐỒNG THỜI tất cả công cụ MCP liên quan đã mở khóa (thời tiết, Lark Base Học kỳ IV, Jira, thông số VPS + tunnels, 9Router quota, WaveLink/MemoStack) để tổng hợp đầy đủ các mục theo mẫu skills/fxz-reports/01-infra-daily.md; nếu nguồn nào trống/lỗi thì ghi rõ trạng thái của nguồn đó, không chỉ liệt kê riêng VPS.]")
+	if isMemoryLearningIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống — Học & Lưu Quy tắc: Stephen đang yêu cầu LƯU, CẬP NHẬT hoặc XÓA quy tắc/sở thích lâu dài. BẮT BUỘC gọi công cụ state_learn_memory (dùng category=\"preference\", confidence=5 cho quy tắc/mẫu báo cáo/hành vi) và nếu cần thì gọi state_list_memories / state_forget_memory để xóa quy tắc cũ mâu thuẫn TRƯỚC KHI xác nhận. TUYỆT ĐỐI KHÔNG tự nhận \"đã lưu\" hoặc \"đã ghi nhận\" khi chưa gọi thành công state_learn_memory; KHÔNG chạy báo cáo thay vì lưu quy tắc.]")
+	} else if isDailyReportIntent(chatID, lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống cho báo cáo ngày: BẮT BUỘC đọc và tuân thủ TUYỆT ĐỐI các quy tắc mới nhất của Stephen trong MEMORY.md (mục \"Quy tắc bắt buộc của Stephen\") TRƯỚC KHI gọi công cụ. Chỉ gọi ĐỒNG THỜI các công cụ MCP thuộc những mục Stephen yêu cầu (loại bỏ hoàn toàn các mục Stephen đã dặn không hiển thị, kể cả nếu mẫu mặc định có liệt kê); chỉ dùng mẫu skills/fxz-reports/01-infra-daily.md làm fallback cho phần không bị MEMORY.md ghi đè. Nếu một nguồn nằm trong phạm vi yêu cầu bị trống/lỗi thì ghi rõ trạng thái của nguồn đó.]")
 	}
 	if isVersionQueryIntent(lower) {
 		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read (và không nhầm lẫn sang quota 9Router hay phiên bản cũ trong tiêu đề tài liệu).]")
+	}
+	if isMemoEditIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống — Sửa Ghi chú MemoStack: Stephen đang yêu cầu SỬA ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note. TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
 	}
 	if len(notes) == 0 {
 		return userMessage
 	}
 	return userMessage + "\n\n" + strings.Join(notes, "\n")
+}
+
+func isNaturalChatChannel(ch string) bool {
+	switch strings.ToLower(strings.TrimSpace(ch)) {
+	case "feishu", "slack":
+		return true
+	default:
+		return false
+	}
+}
+
+func naturalChatChannelLabel(ch string) string {
+	if strings.EqualFold(strings.TrimSpace(ch), "slack") {
+		return "Slack"
+	}
+	return "Lark"
+}
+
+// enrichNaturalChatMessage keeps Lark/Slack focused on natural-language Q&A
+// and conversational chat without slash commands or periodic daily reports (which belong on Discord).
+func enrichNaturalChatMessage(channel, userMessage string) string {
+	trimmed := strings.TrimSpace(userMessage)
+	if trimmed == "" {
+		return userMessage
+	}
+	label := naturalChatChannelLabel(channel)
+	lower := strings.ToLower(trimmed)
+	var notes []string
+	if isMemoryLearningIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống — Học & Lưu Quy tắc: Stephen đang yêu cầu LƯU, CẬP NHẬT hoặc XÓA quy tắc/sở thích lâu dài. BẮT BUỘC gọi công cụ state_learn_memory (dùng category=\"preference\", confidence=5) và state_list_memories / state_forget_memory nếu cần xóa quy tắc cũ mâu thuẫn TRƯỚC KHI xác nhận.]")
+	} else {
+		notes = append(notes, "[Hướng dẫn kênh "+label+": Kênh "+label+" dùng cho hỏi đáp và trò chuyện ngôn ngữ tự nhiên với Stephen (không cần lệnh /). Hãy chủ động dùng đầy đủ các công cụ MCP ngầm khi câu hỏi cần tra cứu dữ liệu để trả lời đầy đủ, chi tiết và chính xác như trên Discord (không nhắc tên lệnh / hay tên hàm kỹ thuật). KHÔNG tự động xuất báo cáo ngày/báo cáo định kỳ tổng hợp trên "+label+" (mọi báo cáo định kỳ chỉ ở Discord).]")
+	}
+	if isVersionQueryIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read.]")
+	}
+	if isMemoEditIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống — Sửa Ghi chú MemoStack: Stephen đang yêu cầu SỬA ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note. TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
+	}
+	return userMessage + "\n\n" + strings.Join(notes, "\n")
+}
+
+// enrichLarkNaturalChatMessage preserves the Lark helper entry point for callers/tests.
+func enrichLarkNaturalChatMessage(userMessage string) string {
+	return enrichNaturalChatMessage("feishu", userMessage)
 }
 
 func scopeInteractiveHistory(ts *turnState, history []providers.Message) ([]providers.Message, bool) {
@@ -372,33 +463,57 @@ func prePromoteTurnTools(ts *turnState) {
 	}
 
 	lower := strings.ToLower(strings.TrimSpace(ts.userMessage))
-	chName := discordPolicyChannelName(ts.chatID)
+	isNaturalChat := isNaturalChatChannel(ts.channel)
+	chName := ""
+	if !isNaturalChat {
+		chName = discordPolicyChannelName(ts.chatID)
+	}
 
 	// Use server-agnostic tool-name substrings so pre-promotion works identically
-	// across both the unified `fxz` MCP server (`mcp_fxz_*`) and standalone servers.
+	// across Discord, Lark, Slack, the unified `fxz` MCP server (`mcp_fxz_*`), and standalone servers.
 	switch {
-	case isDailyReportIntent(ts.chatID, lower):
+	case isMemoryLearningIntent(lower):
 		ts.agent.Tools.PromoteByPrefixes([]string{
-			"jira_", "lark_", "router_get_quota", "router_list_quota",
-			"wl_get_stats", "memo_list_", "weather", "vps_system_snapshot",
-		}, 14, ttl)
+			"state_learn_memory", "state_list_memories", "state_forget_memory",
+			"state_set_pref", "state_get_prefs", "state_save_note",
+		}, 8, ttl)
+		// Do not run generic keyword BM25 pre-promotion on rule-learning turns:
+		// words like "server", "wavelink", or "jira" inside a rule description
+		// describe what to remember/exclude, not tools to execute right now.
+		return
+	case isMemoEditIntent(lower):
+		ts.agent.Tools.PromoteByPrefixes([]string{
+			"memo_search_notes", "memo_list_notes", "memo_get_note", "memo_update_note", "state_search_notes",
+		}, 8, ttl)
+	case !isNaturalChat && isDailyReportIntent(ts.chatID, lower):
+		ts.agent.Tools.PromoteByPrefixes([]string{
+			"gcal_list_events", "jira_", "lark_", "weather",
+			"router_get_quota", "router_list_quota",
+			"wl_get_stats", "memo_list_", "vps_system_snapshot",
+		}, 16, ttl)
 	case chName == "#memostack" || containsAnySubstr(lower, "memostack", "note", "ghi chú", "thư mục", "folder", "/memo-"):
 		ts.agent.Tools.PromoteByPrefixes([]string{"memo_", "state_search_notes"}, 8, ttl)
 	case chName == "#wavelink" || containsAnySubstr(lower, "wavelink", "youtube", "playlist", "audio", "nhạc", "podcast", "/yt-list", "/wl-stats"):
 		ts.agent.Tools.PromoteByPrefixes([]string{"wl_", "yt_"}, 10, ttl)
-	case chName == "#lich-va-mail" || containsAnySubstr(lower, "lịch", "calendar", "hẹn", "sự kiện", "gmail", "email", "mail", "học kỳ"):
+	case chName == "#lich-va-mail" || containsAnySubstr(lower, "lịch", "calendar", "hẹn", "sự kiện", "gmail", "email", "mail", "học kỳ", "lớp", "thi", "jira", "task", "công việc"):
 		ts.agent.Tools.PromoteByPrefixes([]string{"gcal_", "gmail_", "lark_", "jira_"}, 10, ttl)
+	case chName == "#reivew-pr" || chName == "#review-pr" || containsAnySubstr(lower, "git", "commit", "diff", "branch", "repo", "pr", "pull request", "/pr-review"):
+		ts.agent.Tools.PromoteByPrefixes([]string{"git_local_", "git_get_pr_metadata", "git_get_pr_diff"}, 6, ttl)
+	case containsAnySubstr(lower, "sqlite", "sql", "database", "bảng dữ liệu", "truy vấn"):
+		ts.agent.Tools.PromoteByPrefixes([]string{"sqlite_query_readonly"}, 2, ttl)
 	case chName == "#thong-bao" || chName == "#check-server" || chName == "#vps-ops" || chName == "#khoi-dong-vps" || chName == "#nodepilot" ||
-		containsAnySubstr(lower, "cập nhật", "phiên bản", "version", "release", "bản mới", "deploy", "vps", "server", "quota", "9router", "/check-server", "/quota"):
+		containsAnySubstr(lower, "cập nhật", "phiên bản", "version", "release", "bản mới", "deploy", "vps", "server", "ram", "cpu", "disk", "docker", "quota", "9router", "tunnel", "nodepilot", "/check-server", "/quota"):
 		ts.agent.Tools.PromoteByPrefixes([]string{
 			"vps_file_read", "vps_system_snapshot", "router_", "np_",
 		}, 8, ttl)
-	case chName == "#reivew-pr" || chName == "#review-pr" || containsAnySubstr(lower, "pr", "pull request", "/pr-review"):
-		ts.agent.Tools.PromoteByPrefixes([]string{"git_get_pr_metadata"}, 4, ttl)
 	}
 
 	if bm25 != nil {
-		query := buildPrePromoteQuery(ts.chatID, ts.userMessage)
+		bm25ChatID := ts.chatID
+		if isNaturalChat {
+			bm25ChatID = ""
+		}
+		query := buildPrePromoteQuery(bm25ChatID, ts.userMessage)
 		if query != "" {
 			bm25.PrePromote(query, 5, ttl)
 		}
@@ -436,6 +551,12 @@ func buildPrePromoteQuery(chatID, userMessage string) string {
 	}
 	if containsAnySubstr(lower, "gmail", "email", "mail", "calendar", "lịch") {
 		hints = append(hints, "gmail calendar")
+	}
+	if containsAnySubstr(lower, "git", "commit", "diff", "branch", "repo", "pr", "pull request") {
+		hints = append(hints, "git_local status log diff pr")
+	}
+	if containsAnySubstr(lower, "sqlite", "sql", "database", "truy vấn") {
+		hints = append(hints, "sqlite_query_readonly")
 	}
 	return strings.TrimSpace(strings.Join(hints, " "))
 }
