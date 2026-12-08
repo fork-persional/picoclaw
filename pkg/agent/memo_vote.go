@@ -147,6 +147,8 @@ func isMemoEditIntent(userMsg string) bool {
 		"chỉnh sửa note", "chỉnh sửa ghi chú", "chỉnh note", "chỉnh ghi chú",
 		"đổi nội dung note", "đổi nội dung ghi chú",
 		"thêm vào note", "bổ sung vào note", "bổ sung vào ghi chú",
+		"gộp note", "gộp các note", "gộp ghi chú", "gộp các ghi chú",
+		"hợp nhất note", "hợp nhất ghi chú", "merge note", "merge notes",
 		"update note", "edit note", "modify note",
 	}
 	if containsAnySubstr(lower, explicitPhrases...) {

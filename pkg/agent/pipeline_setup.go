@@ -299,7 +299,7 @@ func enrichUserMessageForIntent(chatID, userMessage string) string {
 		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read (và không nhầm lẫn sang quota 9Router hay phiên bản cũ trong tiêu đề tài liệu).]")
 	}
 	if isMemoEditIntent(lower) {
-		notes = append(notes, "[Hướng dẫn hệ thống — Sửa Ghi chú MemoStack: Stephen đang yêu cầu SỬA ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note. TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
+		notes = append(notes, "[Hướng dẫn hệ thống — Sửa/Gộp Ghi chú MemoStack: Stephen đang yêu cầu SỬA hoặc GỘP ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note (nếu gộp nhiều note trùng thì cập nhật vào 1 note chính rồi dùng memo_delete_note để chuyển các note trùng dư thừa vào thùng rác, tuyệt đối không xóa note mật khẩu/credentials). TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
 	}
 	if len(notes) == 0 {
 		return userMessage
@@ -342,7 +342,7 @@ func enrichNaturalChatMessage(channel, userMessage string) string {
 		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read.]")
 	}
 	if isMemoEditIntent(lower) {
-		notes = append(notes, "[Hướng dẫn hệ thống — Sửa Ghi chú MemoStack: Stephen đang yêu cầu SỬA ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note. TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
+		notes = append(notes, "[Hướng dẫn hệ thống — Sửa/Gộp Ghi chú MemoStack: Stephen đang yêu cầu SỬA hoặc GỘP ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note (nếu gộp nhiều note trùng thì cập nhật vào 1 note chính rồi dùng memo_delete_note để chuyển các note trùng dư thừa vào thùng rác, tuyệt đối không xóa note mật khẩu/credentials). TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
 	}
 	return userMessage + "\n\n" + strings.Join(notes, "\n")
 }
@@ -489,8 +489,10 @@ func prePromoteTurnTools(ts *turnState) {
 		return
 	case isMemoEditIntent(lower):
 		ts.agent.Tools.PromoteByPrefixes([]string{
-			"memo_search_notes", "memo_list_notes", "memo_get_note", "memo_update_note", "state_search_notes",
-		}, 8, ttl)
+			"memo_search_notes", "memo_list_notes", "memo_get_note", "memo_update_note",
+			"memo_delete_note", "memo_restore_note", "memo_list_folders", "memo_move_notes",
+			"state_search_notes",
+		}, 12, ttl)
 	case !isNaturalChat && isDailyReportIntent(ts.chatID, lower):
 		ts.agent.Tools.PromoteByPrefixes([]string{
 			"gcal_list_events", "jira_", "lark_", "weather",
@@ -498,9 +500,9 @@ func prePromoteTurnTools(ts *turnState) {
 			"wl_get_stats", "memo_list_", "vps_system_snapshot",
 		}, 16, ttl)
 	case chName == "#memostack" || containsAnySubstr(lower, "memostack", "note", "ghi chú", "thư mục", "folder", "/memo-"):
-		ts.agent.Tools.PromoteByPrefixes([]string{"memo_", "state_search_notes"}, 8, ttl)
+		ts.agent.Tools.PromoteByPrefixes([]string{"memo_", "state_search_notes"}, 16, ttl)
 	case chName == "#wavelink" || containsAnySubstr(lower, "wavelink", "youtube", "playlist", "audio", "nhạc", "podcast", "/yt-list", "/wl-stats"):
-		ts.agent.Tools.PromoteByPrefixes([]string{"wl_", "yt_"}, 10, ttl)
+		ts.agent.Tools.PromoteByPrefixes([]string{"wl_", "yt_"}, 24, ttl)
 	case chName == "#lich-va-mail" || containsAnySubstr(lower, "lịch", "calendar", "hẹn", "sự kiện", "gmail", "email", "mail", "học kỳ", "lớp", "thi", "jira", "task", "công việc"):
 		ts.agent.Tools.PromoteByPrefixes([]string{"gcal_", "gmail_", "lark_", "jira_"}, 10, ttl)
 	case chName == "#reivew-pr" || chName == "#review-pr" || containsAnySubstr(lower, "git", "commit", "diff", "branch", "repo", "pr", "pull request", "/pr-review"):
@@ -535,7 +537,7 @@ func buildPrePromoteQuery(chatID, userMessage string) string {
 	wlChan := strings.TrimSpace(os.Getenv("DISCORD_WAVELINK_CHANNEL_ID"))
 	if (wlChan != "" && strings.TrimSpace(chatID) == wlChan) ||
 		containsAnySubstr(lower, "wavelink", "youtube", "playlist", "audio", "nhạc", "podcast", "/yt-list", "/wl-stats") {
-		hints = append(hints, "wavelink youtube playlist audio wl_list yt_sync")
+		hints = append(hints, "wavelink youtube playlist audio wl_list wl_admin wl_update wl_delete yt_sync")
 	}
 	if containsAnySubstr(lower, "nhớ", "quy tắc", "memory", "facts", "lưu", "quên", "sở thích", "/memory", "/reflect") {
 		hints = append(hints, "state memory facts pref")

@@ -47,6 +47,8 @@ func TestIsMemoEditIntent(t *testing.T) {
 		"Cập nhật note hôm qua",
 		"Sửa lại là hiển thị 3 icon thay cho chữ xoá, ẩn, chỉnh sửa",
 		"update note icon ui",
+		"gộp các note wavelink về 1 vì hiện tại nó đang trùng nhau",
+		"hợp nhất ghi chú memostack",
 	}
 	for _, msg := range positives {
 		if !isMemoEditIntent(msg) {
