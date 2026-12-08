@@ -37,7 +37,7 @@ func isParallelSafeReadOnlyTool(name string) bool {
 		"write", "edit", "append", "delete", "remove", "create", "update", "set",
 		"import", "sync", "exec", "restart", "stop", "start", "send", "pin", "otp",
 		"oauth", "reset", "change", "forget", "learn", "manage", "invite", "kill",
-		"spawn", "cron", "install", "prune", "drop", "run",
+		"spawn", "cron", "install", "prune", "drop", "run_", "_run",
 	}
 	for _, kw := range mutating {
 		if strings.Contains(lower, kw) {
@@ -87,7 +87,12 @@ func (p *Pipeline) executeReadOnlyToolsParallel(
 		wg.Add(1)
 		go func(idx int, call providers.ToolCall) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-turnCtx.Done():
+				results[idx] = tools.ErrorResult(turnCtx.Err().Error())
+				return
+			}
 			defer func() { <-sem }()
 
 			start := time.Now()

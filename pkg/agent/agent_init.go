@@ -258,6 +258,9 @@ func registerSharedTools(
 		// Register bounded declarative multi-operation orchestrator enforcing the exact
 		// same turn-profile and Zero-Trust background/cron guards as direct tool calls.
 		agent.Tools.Register(tools.NewBatchTool(agent.Tools, func(ctx context.Context, toolName string) error {
+			if isMemoCreateToolName(toolName) {
+				return fmt.Errorf("tool %q must run directly outside tool_batch so edit/duplicate confirmation works", toolName)
+			}
 			ts := turnStateFromContext(ctx)
 			if ts != nil {
 				if !turnProfileToolAllowed(ts.profile, toolName) {

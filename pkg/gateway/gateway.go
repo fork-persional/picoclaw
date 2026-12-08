@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -501,18 +502,7 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error starting channels: %w", err)
 	}
 
-	if dch, ok := runningServices.ChannelManager.GetChannel("discord"); ok {
-		if statusCapable, ok := dch.(interface{ AttachRuntimeEvents(runtimeevents.Bus) }); ok {
-			statusCapable.AttachRuntimeEvents(agentLoop.RuntimeEventBus())
-		}
-		if liveCapable, ok := dch.(interface {
-			AttachLiveActionExecutor(func(context.Context, string, string, string) (string, error))
-		}); ok {
-			liveCapable.AttachLiveActionExecutor(func(ctx context.Context, chatID, _ string, req string) (string, error) {
-				return agentLoop.ProcessDirectWithChannel(ctx, req, "voice:"+chatID, "discord", chatID)
-			})
-		}
-	}
+	attachDiscordHooks(runningServices.ChannelManager, agentLoop)
 
 	logChannelVoiceCapabilities(runningServices.ChannelManager, transcriber != nil, ttsAvailable)
 
@@ -543,6 +533,28 @@ func setupAndStartServices(
 	}
 
 	return runningServices, nil
+}
+
+func attachDiscordHooks(cm *channels.Manager, agentLoop *agent.AgentLoop) {
+	if cm == nil || agentLoop == nil {
+		return
+	}
+	if dch, ok := cm.GetChannel("discord"); ok {
+		if statusCapable, ok := dch.(interface{ AttachRuntimeEvents(runtimeevents.Bus) }); ok {
+			statusCapable.AttachRuntimeEvents(agentLoop.RuntimeEventBus())
+		}
+		if liveCapable, ok := dch.(interface {
+			AttachLiveActionExecutor(func(context.Context, string, string, string) (string, error))
+		}); ok {
+			liveCapable.AttachLiveActionExecutor(func(ctx context.Context, chatID, senderID, req string) (string, error) {
+				sid := strings.TrimSpace(senderID)
+				if sid == "" {
+					sid = "voice-owner"
+				}
+				return agentLoop.ProcessDirectWithSender(ctx, req, "voice:"+chatID, "discord", chatID, sid)
+			})
+		}
+	}
 }
 
 func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Duration, isReload bool) {
@@ -721,6 +733,7 @@ func restartServices(
 	if err = runningServices.ChannelManager.Reload(context.Background(), cfg); err != nil {
 		return fmt.Errorf("error reload channels: %w", err)
 	}
+	attachDiscordHooks(runningServices.ChannelManager, al)
 	fmt.Println("  ✓ Channels restarted.")
 
 	enabledChannels := runningServices.ChannelManager.GetEnabledChannels()

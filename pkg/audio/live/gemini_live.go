@@ -146,7 +146,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	if strings.TrimSpace(c.cfg.APIKey) == "" && strings.TrimSpace(c.cfg.WSURL) == "" {
 		return errors.New("gemini live: missing API key")
 	}
-	conn, resp, err := c.dialer.DialContext(ctx, c.resolvedWSURL(), nil)
+	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, resp, err := c.dialer.DialContext(dialCtx, c.resolvedWSURL(), nil)
+	dialCancel()
 	if err != nil {
 		if resp != nil {
 			return fmt.Errorf("gemini live dial status=%d: %w", resp.StatusCode, err)

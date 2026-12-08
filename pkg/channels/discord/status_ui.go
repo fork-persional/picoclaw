@@ -332,14 +332,15 @@ func (c *DiscordChannel) getOrCreateChatStatus(chatID string) *chatStatusState {
 
 func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID, turnID, replyToMsgID, stageKey, title, desc string, isTurnStart bool) {
 	st := c.getOrCreateChatStatus(chatID)
+	var oldMsgID string
 	st.mu.Lock()
 	if isTurnStart && st.turnID != turnID {
 		if st.cleanupTimer != nil {
 			st.cleanupTimer.Stop()
 			st.cleanupTimer = nil
 		}
-		if st.messageID != "" && !st.finalized && c.session != nil {
-			_ = c.session.ChannelMessageDelete(chatID, st.messageID)
+		if st.messageID != "" && !st.finalized {
+			oldMsgID = st.messageID
 		}
 		st.turnID = turnID
 		st.messageID = ""
@@ -352,6 +353,7 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 	}
 	if st.finalized {
 		st.mu.Unlock()
+		c.deleteStatusMsgAsync(chatID, oldMsgID)
 		return
 	}
 	if guildID != "" {
@@ -362,18 +364,23 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 	}
 	if st.lastStage == stageKey {
 		st.mu.Unlock()
+		c.deleteStatusMsgAsync(chatID, oldMsgID)
 		return
 	}
 	if st.messageID != "" && !st.lastSentAt.IsZero() && time.Since(st.lastSentAt) < statusEditThrottle {
 		st.mu.Unlock()
+		c.deleteStatusMsgAsync(chatID, oldMsgID)
 		return
 	}
 	existingID := st.messageID
-	nick := c.botDisplayName(st.guildID)
-	embed := buildStatusEmbed(nick, title, desc)
+	targetGuildID := st.guildID
 	st.lastStage = stageKey
 	st.lastSentAt = time.Now()
 	st.mu.Unlock()
+
+	c.deleteStatusMsgAsync(chatID, oldMsgID)
+	nick := c.botDisplayName(targetGuildID)
+	embed := buildStatusEmbed(nick, title, desc)
 
 	if c.session == nil {
 		return
@@ -389,18 +396,22 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 		if err != nil {
 			return
 		}
+		var shouldRecord, shouldDeleteOrphan bool
 		st.mu.Lock()
 		if st.turnID == turnID && !st.finalized && st.messageID == "" {
 			st.messageID = msg.ID
-			if c.BaseChannel != nil {
-				if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
-					rec.RecordInflight("discord", chatID, msg.ID)
-				}
-			}
-		} else if st.finalized {
-			go func(id string) { _ = c.session.ChannelMessageDelete(chatID, id) }(msg.ID)
+			shouldRecord = true
+		} else {
+			shouldDeleteOrphan = true
 		}
 		st.mu.Unlock()
+		if shouldRecord && c.BaseChannel != nil {
+			if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
+				rec.RecordInflight("discord", chatID, msg.ID)
+			}
+		} else if shouldDeleteOrphan {
+			c.deleteStatusMsgAsync(chatID, msg.ID)
+		}
 		return
 	}
 
@@ -409,6 +420,39 @@ func (c *DiscordChannel) upsertStatusEmbed(ctx context.Context, chatID, guildID,
 		SetContent(emptyContent).
 		SetEmbeds([]*discordgo.MessageEmbed{embed})
 	_, _ = c.session.ChannelMessageEditComplex(edit, discordgo.WithContext(opCtx))
+}
+
+func (c *DiscordChannel) deleteStatusMsgAsync(chatID, msgID string) {
+	if msgID == "" || c.session == nil {
+		return
+	}
+	go func() {
+		delCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.session.ChannelMessageDelete(chatID, msgID, discordgo.WithContext(delCtx))
+	}()
+}
+
+func (c *DiscordChannel) markStatusEdited(chatID, msgID string) {
+	if msgID == "" {
+		return
+	}
+	c.statusMu.RLock()
+	st, ok := c.statusStates[chatID]
+	c.statusMu.RUnlock()
+	if !ok || st == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.messageID == msgID {
+		if st.cleanupTimer != nil {
+			st.cleanupTimer.Stop()
+			st.cleanupTimer = nil
+		}
+		st.messageID = ""
+		st.finalized = true
+	}
+	st.mu.Unlock()
 }
 
 func (c *DiscordChannel) scheduleStatusCleanup(chatID, turnID string) {
@@ -525,7 +569,7 @@ func (c *DiscordChannel) flushActiveStatusDisconnects() {
 		if gid == "" {
 			gid = c.guildIDForChat(item.chatID)
 		}
-		text := channels.FormatDisconnectFallbackMessage("discord", c.botDisplayName(gid))
+		text := stripDiscordUnicodeEmojis(channels.FormatDisconnectFallbackMessage("discord", c.botDisplayName(gid)))
 		edit := discordgo.NewMessageEdit(item.chatID, item.msgID).
 			SetContent(text).
 			SetEmbeds([]*discordgo.MessageEmbed{})

@@ -309,3 +309,15 @@ func TestSlackPlaceholderAnim_StopsCleanlyBeforeFinalEdit(t *testing.T) {
 		t.Fatalf("expected final edit to be strictly last without late overwrite, got %q (all=%v)", last, updates)
 	}
 }
+
+func TestResolveSlackOutboundTarget_ThreadChatIDPreserved(t *testing.T) {
+	chatID := "C123456/1700000000.000100"
+	deliveryChatID, channelID, threadTS := resolveSlackOutboundTarget(chatID, &bus.InboundContext{
+		Channel: "slack",
+		ChatID:  chatID,
+		TopicID: "1700000000.000100",
+	})
+	if deliveryChatID != chatID || channelID != "C123456" || threadTS != "1700000000.000100" {
+		t.Fatalf("unexpected resolved target: delivery=%q channel=%q thread=%q", deliveryChatID, channelID, threadTS)
+	}
+}

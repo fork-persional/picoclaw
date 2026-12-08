@@ -246,15 +246,16 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	if !isVoiceTranscript {
 		c.maybeStartTTS(channelID, msg.Content, isToolFeedback)
 	}
-	if !isToolFeedback && !isVoiceTranscript {
-		if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, msg); handled {
-			return msgIDs, nil
-		}
-	}
-
 	content := msg.Content
 	if !isToolFeedback {
 		content = redactDiscordSecretEcho(content)
+	}
+	if !isToolFeedback && !isVoiceTranscript {
+		safeMsg := msg
+		safeMsg.Content = content
+		if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, safeMsg); handled {
+			return msgIDs, nil
+		}
 	}
 	replyToID := strings.TrimSpace(msg.ReplyToMessageID)
 	if !isToolFeedback && !isVoiceTranscript {
@@ -437,7 +438,11 @@ func (c *DiscordChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMes
 // EditMessage implements channels.MessageEditor.
 func (c *DiscordChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
 	content = limitDiscordLinkEmbeds(stripDiscordUnicodeEmojis(content), 1)
-	_, err := c.session.ChannelMessageEdit(chatID, messageID, content, discordgo.WithContext(ctx))
+	edit := discordgo.NewMessageEdit(chatID, messageID).
+		SetContent(content).
+		SetEmbeds([]*discordgo.MessageEmbed{})
+	_, err := c.session.ChannelMessageEditComplex(edit, discordgo.WithContext(ctx))
+	c.markStatusEdited(chatID, messageID)
 	return err
 }
 
@@ -622,7 +627,8 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		return
 	}
 
-	if m.Author.ID == s.State.User.ID {
+	if (s.State != nil && s.State.User != nil && m.Author.ID == s.State.User.ID) ||
+		(c.botUserID != "" && m.Author.ID == c.botUserID) {
 		return
 	}
 

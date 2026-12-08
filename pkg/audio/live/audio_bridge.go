@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -42,7 +43,7 @@ type PCMBridge struct {
 	outMu sync.Mutex
 	out   *outboundEncoder
 
-	closed bool
+	closed atomic.Bool
 }
 
 // NewPCMBridge creates a bidirectional ffmpeg Opus<->PCM bridge bound to vc.
@@ -133,7 +134,7 @@ func (b *PCMBridge) PushOpus(seq uint16, ts uint32, opus []byte) error {
 	}
 	b.inMu.Lock()
 	defer b.inMu.Unlock()
-	if b.closed || b.oggWriter == nil {
+	if b.closed.Load() || b.oggWriter == nil {
 		return nil
 	}
 	pkt := &rtp.Packet{
@@ -168,7 +169,7 @@ func (b *PCMBridge) WritePCM24k(pcm []byte) error {
 func (b *PCMBridge) ensureOutboundEncoder() (*outboundEncoder, error) {
 	b.outMu.Lock()
 	defer b.outMu.Unlock()
-	if b.closed {
+	if b.closed.Load() {
 		return nil, fmt.Errorf("live bridge closed")
 	}
 	if b.out != nil && b.out.ctx.Err() == nil {
@@ -284,7 +285,9 @@ func (b *PCMBridge) InterruptPlayback() {
 
 	if enc != nil {
 		enc.cancel()
+		enc.writeMu.Lock()
 		_ = enc.stdin.Close()
+		enc.writeMu.Unlock()
 		select {
 		case <-enc.done:
 		case <-time.After(250 * time.Millisecond):
@@ -294,22 +297,16 @@ func (b *PCMBridge) InterruptPlayback() {
 
 // Close shuts down both inbound and outbound ffmpeg transcoders cleanly.
 func (b *PCMBridge) Close() {
-	b.inMu.Lock()
-	if b.closed {
-		b.inMu.Unlock()
+	if !b.closed.CompareAndSwap(false, true) {
 		return
 	}
-	b.closed = true
+	b.inMu.Lock()
 	ow := b.oggWriter
 	b.oggWriter = nil
 	inStdin := b.inStdin
 	b.inStdin = nil
 	inDone := b.inDone
 	b.inMu.Unlock()
-
-	b.outMu.Lock()
-	b.closed = true
-	b.outMu.Unlock()
 
 	b.InterruptPlayback()
 	if b.cancel != nil {

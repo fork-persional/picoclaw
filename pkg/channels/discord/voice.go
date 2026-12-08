@@ -74,6 +74,13 @@ func (c *DiscordChannel) handleVoiceCommand(s *discordgo.Session, m *discordgo.M
 			return true
 		}
 
+		c.voiceMu.Lock()
+		if c.voiceActiveGuild[m.GuildID] {
+			c.voiceMu.Unlock()
+			return true
+		}
+		c.voiceActiveGuild[m.GuildID] = true
+		c.voiceMu.Unlock()
 		go c.receiveVoice(vc, m.GuildID, c.transcriptTargetChannel(m.ChannelID))
 		if _, sendErr := s.ChannelMessageSend(
 			m.ChannelID,
@@ -120,13 +127,20 @@ func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *disco
 			c.respondInteractionText(s, ic, "**[FXZ harness]** Bạn cần vào một kênh Voice trước rồi mới gọi `/vc-join` nhé!", true)
 			return
 		}
+		deferred := c.deferInteractionResponse(s, ic, false)
 		vc, err := s.ChannelVoiceJoin(c.ctx, ic.GuildID, vs.ChannelID, false, false)
 		if err != nil {
-			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Không thể tham gia kênh Voice: %v", err), true)
+			c.finishInteractionResponse(s, ic, fmt.Sprintf("**[FXZ harness]** Không thể tham gia kênh Voice: %v", err), false, deferred)
 			return
 		}
-		go c.receiveVoice(vc, ic.GuildID, c.transcriptTargetChannel(ic.ChannelID))
-		c.respondInteractionText(s, ic, "**[FXZ harness · Voice]** Đã tham gia kênh Voice! Bạn cứ nói tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", false)
+		c.voiceMu.Lock()
+		alreadyActive := c.voiceActiveGuild[ic.GuildID]
+		c.voiceActiveGuild[ic.GuildID] = true
+		c.voiceMu.Unlock()
+		if !alreadyActive {
+			go c.receiveVoice(vc, ic.GuildID, c.transcriptTargetChannel(ic.ChannelID))
+		}
+		c.finishInteractionResponse(s, ic, "**[FXZ harness · Voice]** Đã tham gia kênh Voice! Bạn cứ nói tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", false, deferred)
 		return
 	}
 	if cmdName == "vc-leave" {
@@ -412,11 +426,20 @@ func (c *DiscordChannel) receiveVoice(vc *discordgo.VoiceConnection, guildID str
 				continue
 			}
 
+			c.setVoiceUserID(guildID, 0, userID)
+
 			sequence++
 
 			if liveSess != nil {
-				if err := liveSess.PushOpus(uint16(p.Sequence), p.Timestamp, p.Opus); err != nil {
-					logger.DebugCF("voice-live", "PushOpus failed; falling back if disconnected", map[string]any{"error": err.Error()})
+				c.voiceMu.RLock()
+				stillActive := c.liveSessions[guildID] == liveSess
+				c.voiceMu.RUnlock()
+				if !stillActive {
+					liveSess = nil
+				} else if err := liveSess.PushOpus(uint16(p.Sequence), p.Timestamp, p.Opus); err != nil {
+					logger.DebugCF("voice-live", "PushOpus failed; falling back to ASR/TTS", map[string]any{"error": err.Error()})
+					c.stopLiveSession(guildID)
+					liveSess = nil
 				} else {
 					continue
 				}
@@ -469,7 +492,8 @@ func (c *DiscordChannel) tryStartGeminiLiveSession(vc *discordgo.VoiceConnection
 	}
 
 	nick := c.botDisplayName(guildID)
-	sess := live.NewSession(live.SessionConfig{
+	var sess *live.Session
+	sess = live.NewSession(live.SessionConfig{
 		VoiceConn: vc,
 		APIKey:    apiKey,
 		Model:     live.EffectiveModel(),
@@ -485,7 +509,11 @@ func (c *DiscordChannel) tryStartGeminiLiveSession(vc *discordgo.VoiceConnection
 			if strings.TrimSpace(spokenSecret) != "" {
 				fullReq = fmt.Sprintf("[VOICE PIN/OTP=%s]\n%s", strings.TrimSpace(spokenSecret), fullReq)
 			}
-			return execFn(ctx, chatID, "voice-owner", fullReq)
+			speakerID := c.voiceUserID(guildID, 0)
+			if speakerID == "" {
+				speakerID = "voice-owner"
+			}
+			return execFn(ctx, chatID, speakerID, fullReq)
 		},
 		OnTranscript: func(role, text string) {
 			if chatID == "" || strings.TrimSpace(text) == "" {
@@ -504,6 +532,11 @@ func (c *DiscordChannel) tryStartGeminiLiveSession(vc *discordgo.VoiceConnection
 			})
 		},
 		OnDisconnect: func(err error) {
+			c.voiceMu.Lock()
+			if c.liveSessions[guildID] == sess {
+				delete(c.liveSessions, guildID)
+			}
+			c.voiceMu.Unlock()
 			if err != nil {
 				logger.WarnCF("voice-live", "Gemini Live disconnected; fallback ASR/TTS remains available", map[string]any{
 					"guild": guildID,
@@ -513,9 +546,7 @@ func (c *DiscordChannel) tryStartGeminiLiveSession(vc *discordgo.VoiceConnection
 		},
 	})
 
-	connCtx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
-	defer cancel()
-	if err := sess.Start(connCtx); err != nil {
+	if err := sess.Start(c.ctx); err != nil {
 		logger.WarnCF("voice-live", "Failed to start Gemini Live session; falling back to Groq Whisper + Edge-TTS", map[string]any{
 			"guild": guildID,
 			"error": err.Error(),

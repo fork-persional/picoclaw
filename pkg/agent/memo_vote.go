@@ -10,6 +10,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
@@ -154,7 +155,17 @@ func isMemoEditIntent(userMsg string) bool {
 	followUpEditPhrases := []string{
 		"sửa lại", "chỉnh lại", "cập nhật lại", "đổi lại thành", "thay lại thành", "sửa thành",
 	}
-	return containsAnySubstr(lower, followUpEditPhrases...)
+	if !containsAnySubstr(lower, followUpEditPhrases...) {
+		return false
+	}
+	// Avoid false-positives on non-MemoStack domains (code, reports, WaveLink, calendar, VPS, PR, Jira/Lark).
+	nonMemoDomainKeywords := []string{
+		"code", "hàm", "function", "file", "báo cáo", "daily", "report",
+		"playlist", "youtube", "wavelink", "audio", "nhạc",
+		"lịch", "calendar", "gmail", "email", "mail", "pr ", "pull request", "git",
+		"vps", "docker", "service", "systemd", "9router", "jira", "lark", "discord", "bot", "kênh",
+	}
+	return !containsAnySubstr(lower, nonMemoDomainKeywords...)
 }
 
 func isMemoCreateToolName(toolName string) bool {
@@ -270,7 +281,7 @@ func FormatMemoVotePrompt(vote *pendingMemoVote) string {
 }
 
 func memoVoteTimeoutMessage() string {
-	return "❌ Thao tác ghi chú MemoStack thất bại: quá thời gian chờ phản hồi (5 phút). Vui lòng gửi lại yêu cầu nếu bạn vẫn muốn thực hiện."
+	return "[Lỗi] Thao tác ghi chú MemoStack thất bại: quá thời gian chờ phản hồi (5 phút). Vui lòng gửi lại yêu cầu nếu bạn vẫn muốn thực hiện."
 }
 
 func (al *AgentLoop) registerPendingMemoVote(ts *turnState, forLLM string) (string, bool) {
@@ -336,9 +347,19 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 	}
 	al.memoVotes.Consume(ch, chatID, vote)
 
+	recordVoteSession := func(reply string) {
+		if agent.Sessions == nil || strings.TrimSpace(vote.SessionKey) == "" {
+			return
+		}
+		agent.Sessions.AddFullMessage(vote.SessionKey, providers.Message{Role: "user", Content: msg.Content})
+		agent.Sessions.AddFullMessage(vote.SessionKey, providers.Message{Role: "assistant", Content: reply})
+	}
+
 	switch action {
 	case "cancel":
-		return "Đã hủy thao tác ghi chú MemoStack.", true
+		reply := "Đã hủy thao tác ghi chú MemoStack."
+		recordVoteSession(reply)
+		return reply, true
 	case "edit":
 		if idx < 0 || idx >= len(vote.RelatedNotes) {
 			idx = 0
@@ -346,8 +367,11 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 		target := vote.RelatedNotes[idx]
 		toolName := findMemoToolName(agent.Tools, "memo_update_note")
 		if toolName == "" {
-			return "❌ Không tìm thấy công cụ `memo_update_note` để cập nhật ghi chú cũ.", true
+			reply := "[Lỗi] Không tìm thấy công cụ `memo_update_note` để cập nhật ghi chú cũ."
+			recordVoteSession(reply)
+			return reply, true
 		}
+		agent.Tools.PromoteTools([]string{toolName}, 2)
 		args := map[string]any{
 			"note_id": target.ID,
 		}
@@ -371,18 +395,25 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 			if res != nil && strings.TrimSpace(res.ForLLM) != "" {
 				errText = strings.TrimSpace(res.ForLLM)
 			}
-			return fmt.Sprintf("❌ Cập nhật ghi chú cũ thất bại: %s", errText), true
+			reply := fmt.Sprintf("[Lỗi] Cập nhật ghi chú cũ thất bại: %s", errText)
+			recordVoteSession(reply)
+			return reply, true
 		}
 		title := target.Title
 		if vote.ProposedTitle != "" {
 			title = vote.ProposedTitle
 		}
-		return fmt.Sprintf("✅ Đã **cập nhật** ghi chú có sẵn **%s** trong MemoStack.", title), true
+		reply := fmt.Sprintf("[Hoàn tất] Đã **cập nhật** ghi chú có sẵn **%s** trong MemoStack.", title)
+		recordVoteSession(reply)
+		return reply, true
 	case "create":
 		toolName := findMemoToolName(agent.Tools, "memo_create_note")
 		if toolName == "" {
-			return "❌ Không tìm thấy công cụ `memo_create_note` để tạo ghi chú mới.", true
+			reply := "[Lỗi] Không tìm thấy công cụ `memo_create_note` để tạo ghi chú mới."
+			recordVoteSession(reply)
+			return reply, true
 		}
+		agent.Tools.PromoteTools([]string{toolName}, 2)
 		args := map[string]any{
 			"title":        vote.ProposedTitle,
 			"content":      vote.ProposedContent,
@@ -400,9 +431,13 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 			if res != nil && strings.TrimSpace(res.ForLLM) != "" {
 				errText = strings.TrimSpace(res.ForLLM)
 			}
-			return fmt.Sprintf("❌ Tạo ghi chú mới thất bại: %s", errText), true
+			reply := fmt.Sprintf("[Lỗi] Tạo ghi chú mới thất bại: %s", errText)
+			recordVoteSession(reply)
+			return reply, true
 		}
-		return fmt.Sprintf("✅ Đã **tạo mới** ghi chú **%s** trong MemoStack.", vote.ProposedTitle), true
+		reply := fmt.Sprintf("[Hoàn tất] Đã **tạo mới** ghi chú **%s** trong MemoStack.", vote.ProposedTitle)
+		recordVoteSession(reply)
+		return reply, true
 	default:
 		return "", false
 	}

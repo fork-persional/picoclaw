@@ -38,7 +38,7 @@ func (c *DiscordChannel) BeginStream(_ context.Context, chatID string) (channels
 		throttle = discordMinStreamThrottle
 	}
 
-	return &discordStreamer{
+	s := &discordStreamer{
 		ch:               c,
 		chatID:           chatID,
 		throttleInterval: throttle,
@@ -48,7 +48,18 @@ func (c *DiscordChannel) BeginStream(_ context.Context, chatID string) (channels
 		editFn:           c.EditMessage,
 		deleteFn:         c.DeleteMessage,
 		dismissStatusFn:  c.dismissStatusMessage,
-	}, nil
+	}
+	if c.BaseChannel != nil {
+		if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
+			s.onCreatedFn = func(chID, msgID string) {
+				rec.RecordInflight("discord", chID, msgID)
+			}
+			s.onClearedFn = func(chID string) {
+				rec.ClearInflight("discord", chID)
+			}
+		}
+	}
+	return s, nil
 }
 
 type discordStreamer struct {
@@ -62,13 +73,15 @@ type discordStreamer struct {
 	editFn          func(ctx context.Context, chatID, messageID, content string) error
 	deleteFn        func(ctx context.Context, chatID, messageID string) error
 	dismissStatusFn func(ctx context.Context, chatID string) string
+	onCreatedFn     func(chatID, msgID string)
+	onClearedFn     func(chatID string)
 
-	mu        sync.Mutex
-	msgID     string
-	lastLen   int
-	lastAt    time.Time
-	failed    bool
-	finalized bool
+	mu          sync.Mutex
+	msgID       string
+	lastContent string
+	lastAt      time.Time
+	failed      bool
+	finalized   bool
 }
 
 func (s *discordStreamer) Update(ctx context.Context, content string) error {
@@ -92,8 +105,7 @@ func (s *discordStreamer) Update(ctx context.Context, content string) error {
 		now = s.nowFn()
 	}
 	if s.msgID != "" {
-		growth := len(content) - s.lastLen
-		if now.Sub(s.lastAt) < s.throttleInterval && growth < s.minGrowth {
+		if now.Sub(s.lastAt) < s.throttleInterval || content == s.lastContent {
 			return nil
 		}
 	}
@@ -118,6 +130,9 @@ func (s *discordStreamer) Update(ctx context.Context, content string) error {
 			return err
 		}
 		s.msgID = id
+		if s.onCreatedFn != nil {
+			s.onCreatedFn(s.chatID, id)
+		}
 	} else {
 		if err := s.editFn(ctx, s.chatID, s.msgID, rendered); err != nil {
 			s.failed = true
@@ -130,7 +145,7 @@ func (s *discordStreamer) Update(ctx context.Context, content string) error {
 		}
 	}
 
-	s.lastLen = len(content)
+	s.lastContent = content
 	s.lastAt = now
 	return nil
 }
@@ -140,8 +155,11 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 	defer s.mu.Unlock()
 
 	s.finalized = true
+	if s.onClearedFn != nil {
+		s.onClearedFn(s.chatID)
+	}
 	finalText := sanitizeDiscordStreamText(strings.TrimSpace(content), false)
-	if finalText == "" || finalText == "NO_REPLY" {
+	if finalText == "" || finalText == "NO_REPLY" || finalText == "HEARTBEAT_OK" {
 		if s.msgID != "" && s.deleteFn != nil {
 			_ = s.deleteFn(ctx, s.chatID, s.msgID)
 			s.msgID = ""
@@ -187,6 +205,9 @@ func (s *discordStreamer) Cancel(ctx context.Context) {
 	}
 	if s.deleteFn != nil {
 		_ = s.deleteFn(ctx, s.chatID, s.msgID)
+	}
+	if s.onClearedFn != nil {
+		s.onClearedFn(s.chatID)
 	}
 	s.msgID = ""
 }

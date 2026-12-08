@@ -92,6 +92,12 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 				history = resp.History
 				summary = resp.Summary
 			}
+			if scopedHistory, clearSummary := scopeInteractiveHistory(ts, history); clearSummary {
+				history = scopedHistory
+				summary = ""
+			} else {
+				history = scopedHistory
+			}
 			originalHistoryCount := len(history)
 			var fit bool
 			history, messages, fit = trimHistoryToFitContextWindow(
@@ -101,7 +107,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 						ts,
 						trimmedHistory,
 						summary,
-						ts.userMessage,
+						effectiveUserMsg,
 						ts.media,
 						cfg,
 					)

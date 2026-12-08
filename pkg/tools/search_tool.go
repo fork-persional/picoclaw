@@ -337,6 +337,9 @@ func (r *ToolRegistry) SearchRegex(pattern string, maxSearchResults int) ([]Tool
 	// Iterate in sorted order for deterministic results across calls.
 	for _, name := range r.sortedToolNames() {
 		entry := r.tools[name]
+		if r.disabledDomains[entry.Domain] {
+			continue
+		}
 		// Search only among the hidden tools (Core tools are already visible)
 		if !entry.IsCore {
 			// Directly call interface methods! No reflection/unmarshalling needed.

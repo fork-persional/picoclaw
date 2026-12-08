@@ -150,9 +150,18 @@ func stripDiscordUnicodeEmojis(s string) string {
 	if !changed {
 		return s
 	}
-	// Collapse spaces left behind before punctuation or line endings without touching indentation.
+	// Collapse spaces left behind before punctuation or line endings without touching indentation, code fences, or markdown tables.
 	lines := strings.Split(sb.String(), "\n")
+	inCodeFence := false
 	for idx, line := range lines {
+		trimmedLine := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmedLine, "```") {
+			inCodeFence = !inCodeFence
+			continue
+		}
+		if inCodeFence || strings.Contains(line, "|") {
+			continue
+		}
 		line = strings.TrimRight(line, " \t")
 		for _, p := range []string{" .", " ,", " !", " ?", " :", " ;"} {
 			line = strings.ReplaceAll(line, p, p[1:])

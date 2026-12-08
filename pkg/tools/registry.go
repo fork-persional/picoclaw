@@ -72,54 +72,27 @@ func (r *ToolRegistry) SetAllowlist(names []string) {
 func (r *ToolRegistry) Register(tool Tool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.registerLocked(tool, false)
+}
+
+func (r *ToolRegistry) registerLocked(tool Tool, hidden bool) {
 	name := tool.Name()
 	if !r.toolAllowedLocked(name) {
 		logger.DebugCF(
 			"tools",
-			"Skipped core tool registration by agent allowlist",
-			map[string]any{"name": name},
+			"Skipped tool registration by agent allowlist",
+			map[string]any{"name": name, "hidden": hidden},
 		)
 		return
 	}
 	if _, exists := r.tools[name]; exists {
 		logger.WarnCF("tools", "Tool registration overwrites existing tool",
-			map[string]any{"name": name})
+			map[string]any{"name": name, "hidden": hidden})
 	}
 	r.tools[name] = &ToolEntry{
 		Tool:   tool,
 		Domain: InferToolDomain(name),
-		IsCore: true,
-		TTL:    0, // Core tools do not use TTL
-	}
-	if aware, ok := tool.(mediaStoreAware); ok && r.mediaStore != nil {
-		aware.SetMediaStore(r.mediaStore)
-	}
-	r.version.Add(1)
-	r.defsGen.Add(1)
-	logger.DebugCF("tools", "Registered core tool", map[string]any{"name": name})
-}
-
-// RegisterHidden saves hidden tools (visible only via TTL)
-func (r *ToolRegistry) RegisterHidden(tool Tool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	name := tool.Name()
-	if !r.toolAllowedLocked(name) {
-		logger.DebugCF(
-			"tools",
-			"Skipped hidden tool registration by agent allowlist",
-			map[string]any{"name": name},
-		)
-		return
-	}
-	if _, exists := r.tools[name]; exists {
-		logger.WarnCF("tools", "Hidden tool registration overwrites existing tool",
-			map[string]any{"name": name})
-	}
-	r.tools[name] = &ToolEntry{
-		Tool:   tool,
-		Domain: InferToolDomain(name),
-		IsCore: false,
+		IsCore: !hidden,
 		TTL:    0,
 	}
 	if aware, ok := tool.(mediaStoreAware); ok && r.mediaStore != nil {
@@ -127,7 +100,14 @@ func (r *ToolRegistry) RegisterHidden(tool Tool) {
 	}
 	r.version.Add(1)
 	r.defsGen.Add(1)
-	logger.DebugCF("tools", "Registered hidden tool", map[string]any{"name": name})
+	logger.DebugCF("tools", "Registered tool", map[string]any{"name": name, "hidden": hidden})
+}
+
+// RegisterHidden saves hidden tools (visible only via TTL)
+func (r *ToolRegistry) RegisterHidden(tool Tool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registerLocked(tool, true)
 }
 
 // SetMediaStore injects a MediaStore into all registered tools that can
@@ -152,24 +132,31 @@ func (r *ToolRegistry) PromoteTools(names []string, ttl int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	promoted := 0
+	newlyVisible := 0
 	for _, name := range names {
 		if entry, exists := r.tools[name]; exists {
+			if r.disabledDomains[entry.Domain] {
+				continue
+			}
 			if !entry.IsCore {
 				if entry.TTL <= 0 {
 					entry.PromotedSeq = r.promoteSeq.Add(1)
+					if ttl > 0 {
+						newlyVisible++
+					}
 				}
 				entry.TTL = ttl
 				promoted++
 			}
 		}
 	}
-	if promoted > 0 {
+	if newlyVisible > 0 {
 		r.defsGen.Add(1)
 	}
 	logger.DebugCF(
 		"tools",
 		"PromoteTools completed",
-		map[string]any{"requested": len(names), "promoted": promoted, "ttl": ttl},
+		map[string]any{"requested": len(names), "promoted": promoted, "newly_visible": newlyVisible, "ttl": ttl},
 	)
 }
 
@@ -196,7 +183,7 @@ func (r *ToolRegistry) PromoteByPrefixes(prefixes []string, maxTools int, ttl in
 
 	matched := make([]string, 0, 8)
 	for name, entry := range r.tools {
-		if entry.IsCore {
+		if entry.IsCore || r.disabledDomains[entry.Domain] {
 			continue
 		}
 		ln := strings.ToLower(name)
@@ -218,14 +205,18 @@ func (r *ToolRegistry) PromoteByPrefixes(prefixes []string, maxTools int, ttl in
 	if ttl <= 0 {
 		ttl = 25
 	}
+	newlyVisible := 0
 	for _, name := range matched {
 		entry := r.tools[name]
 		if entry.TTL <= 0 {
 			entry.PromotedSeq = r.promoteSeq.Add(1)
+			newlyVisible++
 		}
 		entry.TTL = ttl
 	}
-	r.defsGen.Add(1)
+	if newlyVisible > 0 {
+		r.defsGen.Add(1)
+	}
 	logger.DebugCF(
 		"tools",
 		"PromoteByPrefixes completed",

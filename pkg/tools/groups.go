@@ -151,17 +151,10 @@ func (r *ToolRegistry) RegisterChecked(tool Tool, hidden bool) error {
 		return fmt.Errorf("cannot register tool with empty name")
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if existing, exists := r.tools[name]; exists {
-		dom := existing.Domain
-		r.mu.Unlock()
-		return fmt.Errorf("tool namespace collision: %q is already registered in domain %q", name, dom)
+		return fmt.Errorf("tool namespace collision: %q is already registered in domain %q", name, existing.Domain)
 	}
-	r.mu.Unlock()
-
-	if hidden {
-		r.RegisterHidden(tool)
-	} else {
-		r.Register(tool)
-	}
+	r.registerLocked(tool, hidden)
 	return nil
 }

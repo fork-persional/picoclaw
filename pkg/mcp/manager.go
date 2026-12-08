@@ -350,9 +350,14 @@ func connectServer(
 		Version: "1.0.0",
 	}, nil)
 
+	// Bound handshake/tools-list with a 20s timeout while keeping child process tied to long-lived ctx.
+	connectCtx, connectCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer connectCancel()
+
 	// Create transport based on configuration
 	// Auto-detect transport type if not explicitly specified
 	var transport mcp.Transport
+	var stdioCmd *exec.Cmd
 	transportType := config.EffectiveMCPTransportType(cfg)
 	if transportType == "" {
 		return nil, fmt.Errorf("either URL or command must be provided")
@@ -411,7 +416,7 @@ func connectServer(
 				"server":  name,
 				"command": cfg.Command,
 			})
-		// Create command with context
+		// Create command with long-lived ctx
 		cmd := exec.CommandContext(ctx, expandHomeCommandPath(cfg.Command), cfg.Args...)
 
 		// Build environment variables with proper override semantics
@@ -453,6 +458,7 @@ func connectServer(
 			env = append(env, fmt.Sprintf("%s=%s", k, v))
 		}
 		cmd.Env = env
+		stdioCmd = cmd
 		transport = &isolatedCommandTransport{Command: cmd}
 	default:
 		return nil, fmt.Errorf(
@@ -461,9 +467,12 @@ func connectServer(
 		)
 	}
 
-	// Connect to server
-	session, err := client.Connect(ctx, transport, nil)
+	// Connect to server with bounded 20s handshake timeout
+	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {
+		if stdioCmd != nil && stdioCmd.Process != nil {
+			_ = stdioCmd.Process.Kill()
+		}
 		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 
@@ -478,9 +487,12 @@ func connectServer(
 		})
 
 	// List available tools if supported
-	tools, err := listServerTools(ctx, name, session, initResult)
+	tools, err := listServerTools(connectCtx, name, session, initResult)
 	if err != nil {
 		_ = session.Close()
+		if stdioCmd != nil && stdioCmd.Process != nil {
+			_ = stdioCmd.Process.Kill()
+		}
 		return nil, err
 	}
 

@@ -286,6 +286,13 @@ func (b *BatchTool) Execute(ctx context.Context, args map[string]any) *ToolResul
 			}
 		}
 
+		for _, op := range parallelOps {
+			if req.FailFast && !waveResults[op.ID].OK {
+				aborted = true
+				break
+			}
+		}
+
 		for _, op := range sequentialOps {
 			out := runOne(op)
 			waveResults[op.ID] = out
@@ -425,15 +432,37 @@ func isBatchReadOnlySafe(toolName string) bool {
 		"write", "edit", "append", "delete", "remove", "create", "update", "set_",
 		"import", "sync", "exec", "restart", "stop", "start", "send", "pin", "otp",
 		"oauth", "reset", "change", "forget", "learn", "manage", "invite", "kill",
-		"spawn", "cron", "install", "prune", "drop", "run", "control", "comment",
-		"reclassify", "watch", "unwatch", "lock",
+		"spawn", "cron", "install", "prune", "drop", "run_", "_run", "control", "comment",
+		"reclassify", "watch", "unwatch", "lock", "archive", "move", "restore",
+		"rename", "ban", "unban", "refund", "confirm", "cancel", "broadcast", "clear",
 	}
 	for _, kw := range mutating {
 		if strings.Contains(lower, kw) {
 			return false
 		}
 	}
-	return true
+	switch lower {
+	case "read_file", "list_dir", BM25SearchToolName, RegexSearchToolName:
+		return true
+	}
+	readOnlyIndicators := []string{
+		"_get_", "_list_", "_search_", "_read_", "_stats", "_vitals", "_snapshot",
+		"_status", "_check_", "_inspect", "_describe", "_overview", "_logs",
+		"_history", "_endpoints", "_feed", "web_search", "web_fetch", "rss_",
+		"wl_list", "wl_get", "yt_list", "router_list", "router_get", "state_get",
+		"state_list", "state_search", "discord_list", "git_get", "git_local_",
+		"jira_search", "jira_get", "lark_get", "lark_list", "vps_system_snapshot",
+		"vps_file_read", "memo_list", "memo_search", "memo_get", "gcal_list",
+		"gmail_search", "gmail_read", "gh_list", "gh_read", "gh_workflow_runs",
+		"np_overview", "np_service_logs", "np_metrics", "np_audit", "sec_status",
+		"sys_get_",
+	}
+	for _, ind := range readOnlyIndicators {
+		if strings.Contains(lower, ind) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveBatchTemplateArgs(args map[string]any, outputs map[string]any) (map[string]any, error) {
@@ -580,16 +609,28 @@ func formatBatchOutput(rawText string, fields []string, maxChars int) (any, any,
 		if err == nil && len(b) <= maxChars {
 			return projected, parsed, false, len(b)
 		}
-		orig := len(b)
+		orig := len([]rune(string(b)))
 		if orig > maxChars {
-			return string(b[:maxChars]) + "...[truncated]", parsed, true, orig
+			return truncateBatchRunes(string(b), maxChars) + "...[truncated]", parsed, true, orig
 		}
 	}
 
-	if len(rawText) > maxChars {
-		return rawText[:maxChars] + "...[truncated]", parsed, true, len(rawText)
+	rawRunes := []rune(rawText)
+	if len(rawRunes) > maxChars {
+		return string(rawRunes[:maxChars]) + "...[truncated]", parsed, true, len(rawRunes)
 	}
-	return projected, parsed, false, len(rawText)
+	return projected, parsed, false, len(rawRunes)
+}
+
+func truncateBatchRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 
 func projectJSONFields(v any, fields []string) any {

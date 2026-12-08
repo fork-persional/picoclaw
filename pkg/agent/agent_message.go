@@ -44,11 +44,21 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 	ctx context.Context,
 	content, sessionKey, channel, chatID string,
 ) (string, error) {
+	return al.ProcessDirectWithSender(ctx, content, sessionKey, channel, chatID, "cron")
+}
+
+func (al *AgentLoop) ProcessDirectWithSender(
+	ctx context.Context,
+	content, sessionKey, channel, chatID, senderID string,
+) (string, error) {
 	if err := al.ensureHooksInitialized(ctx); err != nil {
 		return "", err
 	}
 	if err := al.ensureMCPInitialized(ctx); err != nil {
 		return "", err
+	}
+	if strings.TrimSpace(senderID) == "" {
+		senderID = "cron"
 	}
 
 	msg := bus.InboundMessage{
@@ -56,7 +66,7 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 			Channel:  channel,
 			ChatID:   chatID,
 			ChatType: "direct",
-			SenderID: "cron",
+			SenderID: senderID,
 		},
 		Content:    content,
 		SessionKey: sessionKey,

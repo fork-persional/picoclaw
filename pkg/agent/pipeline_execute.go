@@ -668,7 +668,7 @@ toolLoop:
 		}
 
 		sig := toolName + ":" + string(argsJSON)
-		if exec.seenToolCalls[sig] == 0 && !toolResult.IsError {
+		if exec.seenToolCalls[sig] == 0 && toolResultMadeProgress(toolName, toolResult) {
 			exec.lastIterMadeProgress = true
 		}
 		exec.seenToolCalls[sig]++
@@ -780,6 +780,20 @@ toolLoop:
 
 		if !toolResult.IsError && isMemoCreateToolName(toolName) {
 			if votePrompt, intercepted := al.registerPendingMemoVote(ts, contentForLLM); intercepted {
+				for j := i + 1; j < len(normalizedToolCalls); j++ {
+					skippedTC := normalizedToolCalls[j]
+					skippedMsg := providers.Message{
+						Role:       "tool",
+						Content:    "Skipped pending MemoStack note confirmation.",
+						ToolCallID: skippedTC.ID,
+					}
+					messages = append(messages, skippedMsg)
+					if !ts.opts.NoHistory {
+						ts.agent.Sessions.AddFullMessage(ts.sessionKey, skippedMsg)
+						ts.recordPersistedMessage(skippedMsg)
+					}
+				}
+				exec.messages = messages
 				exec.directFinalContent = votePrompt
 				exec.allResponsesHandled = false
 				return ToolControlBreak
@@ -927,4 +941,22 @@ toolLoop:
 		"agent_id": ts.agent.ID, "iteration": iteration,
 	})
 	return ToolControlContinue
+}
+
+func toolResultMadeProgress(toolName string, res *tools.ToolResult) bool {
+	if res == nil || res.IsError {
+		return false
+	}
+	if toolName == tools.BatchToolName {
+		var summary struct {
+			Succeeded int `json:"succeeded"`
+			Failed    int `json:"failed"`
+		}
+		if err := json.Unmarshal([]byte(res.ForLLM), &summary); err == nil {
+			if summary.Succeeded == 0 && summary.Failed > 0 {
+				return false
+			}
+		}
+	}
+	return true
 }

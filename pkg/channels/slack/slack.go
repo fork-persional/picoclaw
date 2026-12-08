@@ -652,7 +652,7 @@ func (c *SlackChannel) handleMessageEvent(ev *slackevents.MessageEvent) {
 	inboundCtx := bus.InboundContext{
 		Channel:   c.Name(),
 		Account:   c.teamID,
-		ChatID:    channelID,
+		ChatID:    chatID,
 		ChatType:  peerKind,
 		SenderID:  senderID,
 		MessageID: messageTS,
@@ -724,12 +724,16 @@ func (c *SlackChannel) handleAppMention(ev *slackevents.AppMentionEvent) {
 		"is_mention": "true",
 		"team_id":    c.teamID,
 	}
+	topicTS := threadTS
+	if topicTS == "" {
+		topicTS = messageTS
+	}
 	inboundCtx := bus.InboundContext{
 		Channel:   c.Name(),
 		Account:   c.teamID,
-		ChatID:    channelID,
+		ChatID:    chatID,
 		ChatType:  mentionPeerKind,
-		TopicID:   threadTS,
+		TopicID:   topicTS,
 		SenderID:  senderID,
 		MessageID: messageTS,
 		SpaceID:   c.teamID,

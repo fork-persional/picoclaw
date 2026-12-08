@@ -89,9 +89,11 @@ func callVaultInternalAPI(path string, payload any) (map[string]any, error) {
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if useEnc && strings.EqualFold(strings.TrimSpace(resp.Header.Get(fxzEncHeader)), fxzEncValue) {
-		if plain, decErr := openFXZIPC(ipcKey, raw); decErr == nil {
-			raw = plain
+		plain, decErr := openFXZIPC(ipcKey, raw)
+		if decErr != nil {
+			return nil, fmt.Errorf("failed to decrypt IPC response: %w", decErr)
 		}
+		raw = plain
 	}
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
@@ -195,17 +197,21 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 
 func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
 	if cmdName == "np-lock" {
+		deferred := c.deferInteractionResponse(s, ic, true)
 		out, err := callVaultInternalAPI("/internal/vault/pin/lock", map[string]string{"user_id": user.ID})
+		var text string
 		if err != nil {
-			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Lỗi khóa phiên Root: %s", err.Error()), true)
-			return true
+			text = fmt.Sprintf("**[FXZ harness]** Lỗi khóa phiên Root: %s", err.Error())
+		} else {
+			msg, _ := out["message"].(string)
+			text = "**[FXZ harness]** " + msg
 		}
-		msg, _ := out["message"].(string)
-		c.respondInteractionText(s, ic, "**[FXZ harness]** "+msg, true)
+		c.finishInteractionResponse(s, ic, text, true, deferred)
 		return true
 	}
 
 	if cmdName == "sec-otp-request" {
+		deferred := c.deferInteractionResponse(s, ic, true)
 		purpose := "reset_pin"
 		for _, opt := range ic.ApplicationCommandData().Options {
 			if opt.Name == "purpose" && strings.TrimSpace(opt.StringValue()) != "" {
@@ -216,16 +222,19 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 			"purpose": purpose,
 			"detail":  "Yêu cầu từ Discord slash command /sec-otp-request",
 		})
+		var text string
 		if err != nil {
-			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness · Bảo mật]** Lỗi gửi OTP Gmail: %s", err.Error()), true)
-			return true
+			text = fmt.Sprintf("**[FXZ harness · Bảo mật]** Lỗi gửi OTP Gmail: %s", err.Error())
+		} else {
+			msg, _ := out["message"].(string)
+			text = "**[FXZ harness · Bảo mật]** " + msg
 		}
-		msg, _ := out["message"].(string)
-		c.respondInteractionText(s, ic, "**[FXZ harness · Bảo mật]** "+msg, true)
+		c.finishInteractionResponse(s, ic, text, true, deferred)
 		return true
 	}
 
 	if cmdName == "router-oauth" {
+		deferred := c.deferInteractionResponse(s, ic, true)
 		provider := ""
 		for _, opt := range ic.ApplicationCommandData().Options {
 			if opt.Name == "provider" {
@@ -236,12 +245,13 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 			"provider":   provider,
 			"channel_id": ic.ChannelID,
 		})
+		var text string
 		if err != nil {
-			c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Không thể tạo link OAuth `%s`: %s", provider, err.Error()), true)
-			return true
+			text = fmt.Sprintf("**[FXZ harness]** Không thể tạo link OAuth `%s`: %s", provider, err.Error())
+		} else {
+			text, _ = out["message"].(string)
 		}
-		msg, _ := out["message"].(string)
-		c.respondInteractionText(s, ic, msg, true)
+		c.finishInteractionResponse(s, ic, text, true, deferred)
 		return true
 	}
 
@@ -291,6 +301,7 @@ func modalValuesMap(data discordgo.ModalSubmitInteractionData) map[string]string
 }
 
 func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+	deferred := c.deferInteractionResponse(s, ic, true)
 	data := ic.ModalSubmitData()
 	vals := modalValuesMap(data)
 
@@ -357,17 +368,49 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"otp_code": vals["otp_code"],
 		})
 	default:
-		c.respondInteractionText(s, ic, "**[FXZ harness]** Form xác thực không hợp lệ.", true)
+		c.finishInteractionResponse(s, ic, "**[FXZ harness]** Form xác thực không hợp lệ.", true, deferred)
 		return
 	}
 
 	if err != nil {
-		c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Thao tác bảo mật thất bại: %s", err.Error()), true)
+		c.finishInteractionResponse(s, ic, fmt.Sprintf("**[FXZ harness]** Thao tác bảo mật thất bại: %s", err.Error()), true, deferred)
 		return
 	}
 	msg, _ := out["message"].(string)
 	if msg == "" {
 		msg = "Đã xác nhận và lưu mã hóa thành công trên server."
 	}
-	c.respondInteractionText(s, ic, "**[FXZ harness]** "+msg, true)
+	c.finishInteractionResponse(s, ic, "**[FXZ harness]** "+msg, true, deferred)
+}
+
+func (c *DiscordChannel) deferInteractionResponse(s *discordgo.Session, ic *discordgo.InteractionCreate, ephemeral bool) bool {
+	if s == nil || ic == nil || ic.Interaction == nil {
+		return false
+	}
+	var flags discordgo.MessageFlags
+	if ephemeral {
+		flags = discordgo.MessageFlagsEphemeral
+	}
+	err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Flags: flags,
+		},
+	})
+	return err == nil
+}
+
+func (c *DiscordChannel) finishInteractionResponse(s *discordgo.Session, ic *discordgo.InteractionCreate, content string, ephemeral, deferred bool) {
+	if !deferred {
+		c.respondInteractionText(s, ic, content, ephemeral)
+		return
+	}
+	if s == nil || ic == nil || ic.Interaction == nil {
+		return
+	}
+	if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
+		Content: &content,
+	}); err != nil {
+		logger.WarnCF("discord", "Failed to edit deferred interaction response", map[string]any{"error": err.Error()})
+	}
 }
