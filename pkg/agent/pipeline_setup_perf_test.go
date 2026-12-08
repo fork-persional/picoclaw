@@ -313,3 +313,61 @@ func TestSlackChannel_NaturalChatWithoutDailyReport(t *testing.T) {
 		t.Fatalf("Slack casual query must not pre-promote Discord VPS snapshot")
 	}
 }
+
+func TestMemoFolderAndEditToolPromotionAndGuardrails(t *testing.T) {
+	reg := tools.NewToolRegistry()
+	bm25 := tools.NewBM25SearchTool(reg, 25, 5)
+	reg.Register(bm25)
+	for _, name := range []string{
+		"mcp_fxz_memo_list_notes",
+		"mcp_fxz_memo_search_notes",
+		"mcp_fxz_memo_get_note",
+		"mcp_fxz_memo_update_note",
+		"mcp_fxz_memo_delete_note",
+		"mcp_fxz_memo_restore_note",
+		"mcp_fxz_memo_list_folders",
+		"mcp_fxz_memo_create_folder",
+		"mcp_fxz_memo_update_folder",
+		"mcp_fxz_memo_delete_folder",
+		"mcp_fxz_memo_move_notes",
+		"mcp_fxz_state_search_notes",
+	} {
+		reg.RegisterHidden(&setupDummyHiddenTool{name: name, desc: "MemoStack tool " + name})
+	}
+
+	// Even when both edit intent and folder intent appear together, folder CRUD tools must be promoted.
+	ts := &turnState{
+		channel:     "discord",
+		chatID:      "999999999999999999",
+		sessionKey:  "sk-memo-folder",
+		userMessage: "Tra cứu và sửa note rồi tạo thư mục chung cho các note vào folder đó",
+		agent:       &AgentInstance{Tools: reg},
+	}
+	prePromoteTurnTools(ts)
+	for _, want := range []string{
+		"mcp_fxz_memo_create_folder",
+		"mcp_fxz_memo_update_folder",
+		"mcp_fxz_memo_delete_folder",
+		"mcp_fxz_memo_move_notes",
+		"mcp_fxz_memo_update_note",
+	} {
+		if _, ok := reg.Get(want); !ok {
+			t.Fatalf("expected %s to be pre-promoted on edit+folder MemoStack request", want)
+		}
+	}
+
+	// Folder-vs-tag, content-preservation, and honesty guidance must apply across Discord, Slack, and Lark.
+	prompt := "Tra cứu các note về WaveLink rồi tạo 1 thư mục chung cho vào đó"
+	for _, got := range []string{
+		enrichUserMessageForIntent("999999999999999999", prompt),
+		enrichNaturalChatMessage("slack", prompt),
+		enrichNaturalChatMessage("feishu", prompt),
+	} {
+		if !strings.Contains(got, "memo_create_folder") || !strings.Contains(got, "memo_move_notes") {
+			t.Fatalf("expected folder tool instructions in enriched prompt, got %q", got)
+		}
+		if !strings.Contains(got, "TUYỆT ĐỐI KHÔNG gắn tags để giả làm thư mục") {
+			t.Fatalf("expected folder != tag guardrail in enriched prompt, got %q", got)
+		}
+	}
+}

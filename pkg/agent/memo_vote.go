@@ -170,6 +170,35 @@ func isMemoEditIntent(userMsg string) bool {
 	return !containsAnySubstr(lower, nonMemoDomainKeywords...)
 }
 
+func isMemoFolderIntent(userMsg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(userMsg))
+	if lower == "" || isMemoryLearningIntent(lower) {
+		return false
+	}
+	explicitFolderPhrases := []string{
+		"tạo thư mục", "tạo folder", "thư mục chung",
+		"vào thư mục", "vào folder", "vào 1 thư mục", "vào một thư mục",
+		"chuyển vào thư mục", "chuyển vào folder",
+		"gom vào thư mục", "gom vào folder",
+		"cho các note vào", "cho note vào", "đưa các note vào", "đưa note vào",
+		"xếp vào thư mục", "xếp vào folder", "di chuyển note", "move note", "move notes",
+	}
+	if containsAnySubstr(lower, explicitFolderPhrases...) {
+		return true
+	}
+	if !containsAnySubstr(lower, "thư mục", "folder") {
+		return false
+	}
+	if containsAnySubstr(lower, "note", "ghi chú", "memostack") {
+		return true
+	}
+	// Avoid false-positives on VPS/filesystem folder queries when note/memostack is not mentioned.
+	nonMemoFSKeywords := []string{
+		"/opt", "/etc", "/var", "docker", "vps", "server", "repo", "git", "src/", "file", "tập tin",
+	}
+	return !containsAnySubstr(lower, nonMemoFSKeywords...)
+}
+
 func isMemoCreateToolName(toolName string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(toolName)), "memo_create_note")
 }

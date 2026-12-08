@@ -298,9 +298,7 @@ func enrichUserMessageForIntent(chatID, userMessage string) string {
 	if isVersionQueryIntent(lower) {
 		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read (và không nhầm lẫn sang quota 9Router hay phiên bản cũ trong tiêu đề tài liệu).]")
 	}
-	if isMemoEditIntent(lower) {
-		notes = append(notes, "[Hướng dẫn hệ thống — Sửa/Gộp Ghi chú MemoStack: Stephen đang yêu cầu SỬA hoặc GỘP ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note (nếu gộp nhiều note trùng thì cập nhật vào 1 note chính rồi dùng memo_delete_note để chuyển các note trùng dư thừa vào thùng rác, tuyệt đối không xóa note mật khẩu/credentials). TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
-	}
+	notes = appendMemoIntentGuidance(lower, notes)
 	if len(notes) == 0 {
 		return userMessage
 	}
@@ -341,10 +339,18 @@ func enrichNaturalChatMessage(channel, userMessage string) string {
 	if isVersionQueryIntent(lower) {
 		notes = append(notes, "[Hướng dẫn hệ thống: Khi hỏi về phiên bản / bản cập nhật mới nhất của FXZ harness, hãy đọc file /opt/harness-agent/VERSION bằng vps_file_read.]")
 	}
-	if isMemoEditIntent(lower) {
-		notes = append(notes, "[Hướng dẫn hệ thống — Sửa/Gộp Ghi chú MemoStack: Stephen đang yêu cầu SỬA hoặc GỘP ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, đọc bằng memo_get_note rồi gọi memo_update_note (nếu gộp nhiều note trùng thì cập nhật vào 1 note chính rồi dùng memo_delete_note để chuyển các note trùng dư thừa vào thùng rác, tuyệt đối không xóa note mật khẩu/credentials). TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
-	}
+	notes = appendMemoIntentGuidance(lower, notes)
 	return userMessage + "\n\n" + strings.Join(notes, "\n")
+}
+
+func appendMemoIntentGuidance(lower string, notes []string) []string {
+	if isMemoEditIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống — Sửa/Gộp Ghi chú MemoStack: Stephen đang yêu cầu SỬA hoặc GỘP ghi chú có sẵn. BẮT BUỘC tìm note_id bằng memo_search_notes hoặc memo_list_notes, ĐỌC NỘI DUNG ĐẦY ĐỦ bằng memo_get_note trước khi sửa content rồi gọi memo_update_note. KHÔNG BAO GIỜ truyền field content vào memo_update_note khi chỉ đổi folder/tag/màu/tiêu đề, và KHÔNG dùng đoạn rút gọn '...' từ memo_list_notes/memo_search_notes để ghi đè content. Nếu gộp nhiều note trùng thì cập nhật vào 1 note chính rồi dùng memo_delete_note để chuyển các note trùng dư thừa vào thùng rác (tuyệt đối không xóa note mật khẩu/credentials). TUYỆT ĐỐI KHÔNG gọi memo_create_note.]")
+	}
+	if isMemoFolderIntent(lower) {
+		notes = append(notes, "[Hướng dẫn hệ thống — Thư mục/Folder MemoStack: Folder (thư mục) và Tag (nhãn) là HAI KHÁI NIỆM KHÁC NHAU hoàn toàn trên MemoStack. Khi được yêu cầu tạo thư mục và cho các note vào thư mục chung: (1) BẮT BUỘC dùng memo_list_folders / memo_create_folder để lấy/tạo folder_id thật (TUYỆT ĐỐI KHÔNG gắn tags để giả làm thư mục); (2) dùng memo_move_notes (truyền note_ids + folder_id) để đưa các note vào thư mục mà KHÔNG ĐƯỢC sửa hay truyền field content của note (trừ khi người dùng yêu cầu sửa nội dung note và đã gọi memo_get_note); (3) CHỈ được báo đã tạo thư mục hoặc đã chuyển note sau khi memo_create_folder và memo_move_notes trả về thành công thật sự, nếu công cụ lỗi hoặc thiếu quyền thì phải báo đúng sự thật.]")
+	}
+	return notes
 }
 
 // enrichLarkNaturalChatMessage preserves the Lark helper entry point for callers/tests.
@@ -487,12 +493,8 @@ func prePromoteTurnTools(ts *turnState) {
 		// words like "server", "wavelink", or "jira" inside a rule description
 		// describe what to remember/exclude, not tools to execute right now.
 		return
-	case isMemoEditIntent(lower):
-		ts.agent.Tools.PromoteByPrefixes([]string{
-			"memo_search_notes", "memo_list_notes", "memo_get_note", "memo_update_note",
-			"memo_delete_note", "memo_restore_note", "memo_list_folders", "memo_move_notes",
-			"state_search_notes",
-		}, 12, ttl)
+	case isMemoEditIntent(lower) || isMemoFolderIntent(lower):
+		ts.agent.Tools.PromoteByPrefixes([]string{"memo_", "state_search_notes"}, 18, ttl)
 	case !isNaturalChat && isDailyReportIntent(ts.chatID, lower):
 		ts.agent.Tools.PromoteByPrefixes([]string{
 			"gcal_list_events", "jira_", "lark_", "weather",
@@ -554,8 +556,8 @@ func buildPrePromoteQuery(chatID, userMessage string) string {
 	if containsAnySubstr(lower, "lark", "wiki", "bitable", "bảng", "/lark") {
 		hints = append(hints, "lark")
 	}
-	if containsAnySubstr(lower, "memostack", "flashcard", "từ vựng") {
-		hints = append(hints, "memostack")
+	if containsAnySubstr(lower, "memostack", "note", "ghi chú", "thư mục", "folder", "flashcard", "từ vựng") {
+		hints = append(hints, "memostack memo_list_folders memo_create_folder memo_move_notes memo_update_note")
 	}
 	if containsAnySubstr(lower, "gmail", "email", "mail", "calendar", "lịch") {
 		hints = append(hints, "gmail calendar")

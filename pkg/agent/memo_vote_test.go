@@ -58,12 +58,39 @@ func TestIsMemoEditIntent(t *testing.T) {
 
 	negatives := []string{
 		"Tạo ghi chú mới về cuộc họp sáng nay",
+		"Tạo folder chung cho các note WaveLink",
 		"Lưu lại quy tắc daily report không cần server",
 		"Hôm nay lịch học gì vậy?",
 	}
 	for _, msg := range negatives {
 		if isMemoEditIntent(msg) {
 			t.Errorf("expected isMemoEditIntent(%q) = false", msg)
+		}
+	}
+}
+
+func TestIsMemoFolderIntent(t *testing.T) {
+	positives := []string{
+		"Tra cứu các note liên quan rồi tạo 1 thư mục chung cho chúng",
+		"Tạo folder WaveLink và cho các note vào đó",
+		"Gom các ghi chú về NodePilot vào folder mới",
+		"Sửa lại tên rồi xếp vào thư mục chung",
+	}
+	for _, msg := range positives {
+		if !isMemoFolderIntent(msg) {
+			t.Errorf("expected isMemoFolderIntent(%q) = true", msg)
+		}
+	}
+
+	negatives := []string{
+		"Xóa folder /opt/tmp trên VPS giúp tôi",
+		"Kiểm tra repo git folder src/ có gì",
+		"Lưu lại quy tắc daily report không cần folder",
+		"Hôm nay thời tiết thế nào?",
+	}
+	for _, msg := range negatives {
+		if isMemoFolderIntent(msg) {
+			t.Errorf("expected isMemoFolderIntent(%q) = false", msg)
 		}
 	}
 }
