@@ -611,7 +611,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		DisplayName: displayName,
 	}
 	if !c.IsAllowedSender(sender) {
-		c.respondInteractionText(s, ic, "**[FXZ harness]** Bạn không có quyền sử dụng lệnh trên bot này.", true)
+		c.respondInteractionText(s, ic, "Bạn không có quyền sử dụng lệnh trên bot này.", true)
 		return
 	}
 
@@ -624,7 +624,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	cmdName := strings.ToLower(strings.TrimSpace(data.Name))
 
 	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, cmdName) {
-		msg := fmt.Sprintf("**[FXZ harness]** Lệnh `/%s` không được phép dùng ở kênh này. Vui lòng chạy tại: %s",
+		msg := fmt.Sprintf("Lệnh `/%s` không được phép dùng ở kênh này. Vui lòng chạy tại: %s",
 			cmdName, c.policy.allowedChannelsHint(cmdName))
 		c.respondInteractionText(s, ic, msg, true)
 		return
@@ -640,13 +640,13 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	}
 
 	if cmdName == "clear-chat" {
-		c.respondInteractionText(s, ic, "**[FXZ harness]** Đã đặt lại ngữ cảnh hội thoại của kênh này về trạng thái ban đầu (kênh và dữ liệu SQLite được giữ nguyên).", false)
+		c.respondInteractionText(s, ic, "Đã đặt lại ngữ cảnh hội thoại của kênh này về trạng thái ban đầu (dữ liệu SQLite vẫn được giữ nguyên).", false)
 		c.dispatchSlashCommand(ic, user, "/clear")
 		return
 	}
 
 	cmdText := buildSlashCommandText(data)
-	c.respondInteractionText(s, ic, fmt.Sprintf("**[FXZ harness]** Đang xử lý `%s`...", cmdText), false)
+	c.respondInteractionText(s, ic, fmt.Sprintf("Đang xử lý `%s`...", cmdText), false)
 	c.dispatchSlashCommand(ic, user, cmdText)
 }
 

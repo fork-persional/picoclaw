@@ -223,7 +223,7 @@ func isDiscordControlPrefix(trimmed string) bool {
 }
 
 func sanitizeDiscordStreamText(raw string, truncateForDraft bool) string {
-	clean := limitDiscordLinkEmbeds(stripDiscordUnicodeEmojis(redactDiscordSecretEcho(raw)), 1)
+	clean := limitDiscordLinkEmbeds(redactDiscordSecretEcho(raw), 1)
 	if !truncateForDraft {
 		return clean
 	}

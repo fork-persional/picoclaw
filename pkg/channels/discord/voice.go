@@ -124,13 +124,13 @@ func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *disco
 	if cmdName == "vc-join" {
 		vs, err := s.State.VoiceState(ic.GuildID, user.ID)
 		if err != nil || vs == nil {
-			c.respondInteractionText(s, ic, "**[FXZ harness]** Bạn cần vào một kênh Voice trước rồi mới gọi `/vc-join` nhé!", true)
+			c.respondInteractionText(s, ic, "Bạn cần vào một kênh Voice trước rồi mới gọi `/vc-join` nhé!", true)
 			return
 		}
 		deferred := c.deferInteractionResponse(s, ic, false)
 		vc, err := s.ChannelVoiceJoin(c.ctx, ic.GuildID, vs.ChannelID, false, false)
 		if err != nil {
-			c.finishInteractionResponse(s, ic, fmt.Sprintf("**[FXZ harness]** Không thể tham gia kênh Voice: %v", err), false, deferred)
+			c.finishInteractionResponse(s, ic, fmt.Sprintf("Không thể tham gia kênh Voice: %v", err), false, deferred)
 			return
 		}
 		c.voiceMu.Lock()
@@ -140,16 +140,16 @@ func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *disco
 		if !alreadyActive {
 			go c.receiveVoice(vc, ic.GuildID, c.transcriptTargetChannel(ic.ChannelID))
 		}
-		c.finishInteractionResponse(s, ic, "**[FXZ harness · Voice]** Đã tham gia kênh Voice! Bạn cứ nói tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", false, deferred)
+		c.finishInteractionResponse(s, ic, "🎙️ Đã tham gia kênh Voice! Bạn cứ nói tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", false, deferred)
 		return
 	}
 	if cmdName == "vc-leave" {
 		vc, exists := s.VoiceConnections[ic.GuildID]
 		if exists && vc != nil {
 			_ = vc.Disconnect(c.ctx)
-			c.respondInteractionText(s, ic, "**[FXZ harness · Voice]** Đã rời khỏi kênh Voice.", false)
+			c.respondInteractionText(s, ic, "Đã rời khỏi kênh Voice.", false)
 		} else {
-			c.respondInteractionText(s, ic, "**[FXZ harness · Voice]** Bot hiện không ở trong kênh Voice nào.", true)
+			c.respondInteractionText(s, ic, "Bot hiện không ở trong kênh Voice nào.", true)
 		}
 	}
 }

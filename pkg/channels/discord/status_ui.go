@@ -569,7 +569,7 @@ func (c *DiscordChannel) flushActiveStatusDisconnects() {
 		if gid == "" {
 			gid = c.guildIDForChat(item.chatID)
 		}
-		text := stripDiscordUnicodeEmojis(channels.FormatDisconnectFallbackMessage("discord", c.botDisplayName(gid)))
+		text := channels.FormatDisconnectFallbackMessage("discord", c.botDisplayName(gid))
 		edit := discordgo.NewMessageEdit(item.chatID, item.msgID).
 			SetContent(text).
 			SetEmbeds([]*discordgo.MessageEmbed{})

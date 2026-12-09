@@ -437,7 +437,7 @@ func (c *DiscordChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMes
 
 // EditMessage implements channels.MessageEditor.
 func (c *DiscordChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
-	content = limitDiscordLinkEmbeds(stripDiscordUnicodeEmojis(content), 1)
+	content = limitDiscordLinkEmbeds(content, 1)
 	edit := discordgo.NewMessageEdit(chatID, messageID).
 		SetContent(content).
 		SetEmbeds([]*discordgo.MessageEmbed{})
@@ -562,7 +562,7 @@ func (c *DiscordChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bu
 }
 
 func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, replyToID string) (string, error) {
-	content = limitDiscordLinkEmbeds(stripDiscordUnicodeEmojis(content), 1)
+	content = limitDiscordLinkEmbeds(content, 1)
 	// Use the passed ctx for timeout control
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -661,7 +661,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if m.GuildID != "" && containsSensitiveSecret(m.Content) {
 		_ = s.ChannelMessageDelete(m.ChannelID, m.ID)
-		_, _ = c.sendChunk(c.ctx, m.ChannelID, "**[FXZ harness]** Thông tin bảo mật của bạn đã được hệ thống ẩn/xóa khỏi kênh chat để bảo vệ tài khoản. Vui lòng dùng lệnh popup ẩn (`/np-unlock`, `/np-set-pin`, `/memo-connect`, `/wl-connect`, `/yt-connect`) để nhập an toàn.", "")
+		_, _ = c.sendChunk(c.ctx, m.ChannelID, "🔒 Thông tin bảo mật của bạn đã được hệ thống ẩn/xóa khỏi kênh chat để bảo vệ tài khoản. Vui lòng dùng lệnh popup ẩn (`/np-unlock`, `/np-set-pin`, `/memo-connect`, `/wl-connect`, `/yt-connect`) để nhập an toàn.", "")
 		return
 	}
 
@@ -701,7 +701,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if slashCmd, isSlash := extractLeadingSlashCommand(content); isSlash {
 		if m.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(m.ChannelID, slashCmd) {
-			denyMsg := fmt.Sprintf("**[FXZ harness]** Lệnh `/%s` không dùng ở kênh này. Vui lòng chạy tại: %s",
+			denyMsg := fmt.Sprintf("Lệnh `/%s` không dùng ở kênh này. Vui lòng chạy tại: %s",
 				slashCmd, c.policy.allowedChannelsHint(slashCmd))
 			_, _ = c.sendChunk(c.ctx, m.ChannelID, denyMsg, m.ID)
 			return
