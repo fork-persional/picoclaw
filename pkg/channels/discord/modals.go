@@ -18,21 +18,23 @@ import (
 )
 
 const (
-	modalNPSetPIN      = "fxz_modal_np_set_pin"
-	modalNPUnlock      = "fxz_modal_np_unlock"
-	modalMemoConnect   = "fxz_modal_memo_connect"
-	modalWLConnect     = "fxz_modal_wl_connect"
-	modalYTConnect     = "fxz_modal_yt_connect"
-	modalRouterAddKey  = "fxz_modal_router_add_key"
-	modalGoogleConnect = "fxz_modal_google_connect"
-	modalSecVerifyPIN  = "fxz_modal_sec_verify_pin"
-	modalSecResetPIN   = "fxz_modal_sec_reset_pin"
-	modalSecChangePIN  = "fxz_modal_sec_change_pin"
+	modalNPSetPIN            = "fxz_modal_np_set_pin"
+	modalNPUnlock            = "fxz_modal_np_unlock"
+	modalMemoConnect         = "fxz_modal_memo_connect"
+	modalWLConnect           = "fxz_modal_wl_connect"
+	modalYTConnect           = "fxz_modal_yt_connect"
+	modalRouterAddKey        = "fxz_modal_router_add_key"
+	modalGoogleConnect       = "fxz_modal_google_connect"
+	modalSecVerifyPIN        = "fxz_modal_sec_verify_pin"
+	modalSecResetPIN         = "fxz_modal_sec_reset_pin"
+	modalSecChangePIN        = "fxz_modal_sec_change_pin"
+	modalBackupSetKey        = "fxz_modal_backup_set_key"
+	modalBackupRestorePrefix = "fxz_br|"
 )
 
 var (
 	secretPairRegex   = regexp.MustCompile(`(?i)\b(pin|password|passwd|pwd|mật\s*khẩu|mat\s*khau|matkhau|client_secret|secret|reset_key)\s*[:=]\s*\S+`)
-	secretPrefixRegex = regexp.MustCompile(`(GOCSPX-[A-Za-z0-9_-]{8,}|gho_[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{12,}|ATATT3[A-Za-z0-9_=:-]{12,}|sk-[A-Za-z0-9]{16,})`)
+	secretPrefixRegex = regexp.MustCompile(`(GOCSPX-[A-Za-z0-9_-]{8,}|gho_[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{12,}|ATATT3[A-Za-z0-9_=:-]{12,}|sk-[A-Za-z0-9]{16,}|AGE-SECRET-KEY-[A-Za-z0-9]{16,})`)
 )
 
 // containsSensitiveSecret detects accidentally pasted credentials or PIN assignments in public Discord chat.
@@ -56,6 +58,13 @@ func vaultAPIBaseAndToken() (string, string) {
 }
 
 func callVaultInternalAPI(path string, payload any) (map[string]any, error) {
+	return callVaultInternalAPIWithTimeout(path, payload, 20*time.Second)
+}
+
+func callVaultInternalAPIWithTimeout(path string, payload any, timeout time.Duration) (map[string]any, error) {
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
 	base, tok := vaultAPIBaseAndToken()
 	if tok == "" {
 		return nil, fmt.Errorf("chưa cấu hình VAULT_INTERNAL_TOKEN trên picoclaw")
@@ -71,7 +80,7 @@ func callVaultInternalAPI(path string, payload any) (map[string]any, error) {
 		b = sealed
 		contentType = fxzEncMediaType
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(b))
 	if err != nil {
@@ -82,7 +91,7 @@ func callVaultInternalAPI(path string, payload any) (map[string]any, error) {
 	if useEnc {
 		req.Header.Set(fxzEncHeader, fxzEncValue)
 	}
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +117,10 @@ func callVaultInternalAPI(path string, payload any) (map[string]any, error) {
 }
 
 func modalInputRow(customID, label, placeholder string, required bool, maxLen int) discordgo.ActionsRow {
+	return modalInputRowWithValue(customID, label, placeholder, "", required, maxLen)
+}
+
+func modalInputRowWithValue(customID, label, placeholder, value string, required bool, maxLen int) discordgo.ActionsRow {
 	return discordgo.ActionsRow{
 		Components: []discordgo.MessageComponent{
 			discordgo.TextInput{
@@ -115,6 +128,7 @@ func modalInputRow(customID, label, placeholder string, required bool, maxLen in
 				Label:       label,
 				Style:       discordgo.TextInputShort,
 				Placeholder: placeholder,
+				Value:       value,
 				Required:    required,
 				MaxLength:   maxLen,
 			},
@@ -190,9 +204,45 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 			modalInputRow("otp_code", "Mã OTP 6 số nhận từ Gmail", "6 chữ số OTP", true, 6),
 		}, true
 
+	case "backup-set-key":
+		return modalBackupSetKey, "Lưu Khóa Giải Mã Backup (Age)", []discordgo.MessageComponent{
+			modalInputRow("pin", "Mã PIN Root 6 số (xác thực chủ VPS)", "6 chữ số PIN Root", true, 6),
+			modalInputRow("age_private_key", "Private Key (AGE-SECRET-KEY-1...)", "AGE-SECRET-KEY-1...", true, 128),
+		}, true
+
 	default:
 		return "", "", nil, false
 	}
+}
+
+func buildBackupRestoreModal(target, tier, file, mode string, drop bool) (customID, title string, rows []discordgo.MessageComponent) {
+	if tier == "" {
+		tier = "daily"
+	}
+	if file == "" {
+		file = "latest"
+	}
+	if mode == "" {
+		mode = "verify_only"
+	}
+	dropFlag := "0"
+	if drop {
+		dropFlag = "1"
+	}
+	customID = fmt.Sprintf("%s%s|%s|%s|%s", modalBackupRestorePrefix, target, tier, mode, dropFlag)
+	title = "Kiểm tra Backup (Cần OTP Gmail)"
+	confirmDefault := "VERIFY"
+	if mode == "restore" {
+		title = "Khôi phục Backup (Cần OTP Gmail)"
+		confirmDefault = ""
+	}
+	rows = []discordgo.MessageComponent{
+		modalInputRow("otp_code", "Mã OTP 6 số nhận từ Gmail", "Chạy /backup-restore send_otp:true nếu chưa có", true, 6),
+		modalInputRowWithValue("file", "Tên file trên Drive (mặc định latest)", "latest", file, true, 120),
+		modalInputRowWithValue("confirm", "Xác nhận (gõ RESTORE hoặc VERIFY)", "Gõ RESTORE để nạp dữ liệu thật", confirmDefault, true, 12),
+		modalInputRow("age_private_key", "Khóa Age (để trống nếu đã lưu Vault)", "AGE-SECRET-KEY-1... (tùy chọn)", false, 128),
+	}
+	return customID, title, rows
 }
 
 func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
@@ -252,6 +302,89 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 			text, _ = out["message"].(string)
 		}
 		c.finishInteractionResponse(s, ic, text, true, deferred)
+		return true
+	}
+
+	if cmdName == "backup-list" {
+		deferred := c.deferInteractionResponse(s, ic, true)
+		target := "all"
+		tier := "daily"
+		for _, opt := range ic.ApplicationCommandData().Options {
+			switch opt.Name {
+			case "target":
+				if v := strings.TrimSpace(opt.StringValue()); v != "" {
+					target = v
+				}
+			case "tier":
+				if v := strings.TrimSpace(opt.StringValue()); v != "" {
+					tier = v
+				}
+			}
+		}
+		out, err := callVaultInternalAPIWithTimeout("/internal/backup/list", map[string]string{
+			"target": target,
+			"tier":   tier,
+		}, 35*time.Second)
+		var text string
+		if err != nil {
+			text = fmt.Sprintf("**[FXZ harness · Backup]** Lỗi lấy danh sách Google Drive: %s", err.Error())
+		} else {
+			msg, _ := out["message"].(string)
+			text = "**[FXZ harness · Backup]** " + msg
+		}
+		c.finishInteractionResponse(s, ic, text, true, deferred)
+		return true
+	}
+
+	if cmdName == "backup-restore" {
+		target := "wavelink"
+		tier := "daily"
+		file := "latest"
+		mode := "verify_only"
+		drop := false
+		sendOTP := false
+		for _, opt := range ic.ApplicationCommandData().Options {
+			switch opt.Name {
+			case "target":
+				if v := strings.TrimSpace(opt.StringValue()); v != "" {
+					target = v
+				}
+			case "tier":
+				if v := strings.TrimSpace(opt.StringValue()); v != "" {
+					tier = v
+				}
+			case "file":
+				if v := strings.TrimSpace(opt.StringValue()); v != "" {
+					file = v
+				}
+			case "mode":
+				if v := strings.TrimSpace(opt.StringValue()); v != "" {
+					mode = v
+				}
+			case "drop":
+				drop = opt.BoolValue()
+			case "send_otp":
+				sendOTP = opt.BoolValue()
+			}
+		}
+		if sendOTP {
+			deferred := c.deferInteractionResponse(s, ic, true)
+			out, err := callVaultInternalAPI("/internal/security/otp-request", map[string]string{
+				"purpose": "restore_backup",
+				"detail":  fmt.Sprintf("Khôi phục backup %s (tier=%s, file=%s, mode=%s)", target, tier, file, mode),
+			})
+			var text string
+			if err != nil {
+				text = fmt.Sprintf("**[FXZ harness · Bảo mật]** Lỗi gửi OTP Gmail: %s", err.Error())
+			} else {
+				msg, _ := out["message"].(string)
+				text = fmt.Sprintf("**[FXZ harness · Bảo mật]** %s\nSau khi nhận mã OTP 6 số, hãy chạy lại `/backup-restore target:%s tier:%s mode:%s` (bỏ chọn `send_otp`) để mở popup nhập OTP.", msg, target, tier, mode)
+			}
+			c.finishInteractionResponse(s, ic, text, true, deferred)
+			return true
+		}
+		cid, title, rows := buildBackupRestoreModal(target, tier, file, mode, drop)
+		c.respondModal(s, ic, cid, title, rows)
 		return true
 	}
 
@@ -367,9 +500,38 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"new_pin":  vals["new_pin"],
 			"otp_code": vals["otp_code"],
 		})
+	case modalBackupSetKey:
+		out, err = callVaultInternalAPI("/internal/backup/set-key", map[string]string{
+			"user_id":         user.ID,
+			"pin":             vals["pin"],
+			"age_private_key": vals["age_private_key"],
+		})
 	default:
-		c.finishInteractionResponse(s, ic, "**[FXZ harness]** Form xác thực không hợp lệ.", true, deferred)
-		return
+		if strings.HasPrefix(data.CustomID, modalBackupRestorePrefix) {
+			parts := strings.Split(strings.TrimPrefix(data.CustomID, modalBackupRestorePrefix), "|")
+			if len(parts) != 4 {
+				c.finishInteractionResponse(s, ic, "**[FXZ harness]** Form khôi phục backup không hợp lệ.", true, deferred)
+				return
+			}
+			fileVal := strings.TrimSpace(vals["file"])
+			if fileVal == "" {
+				fileVal = "latest"
+			}
+			out, err = callVaultInternalAPIWithTimeout("/internal/backup/restore", map[string]any{
+				"user_id":         user.ID,
+				"target":          parts[0],
+				"tier":            parts[1],
+				"file":            fileVal,
+				"mode":            parts[2],
+				"drop":            parts[3] == "1",
+				"otp_code":        vals["otp_code"],
+				"confirm":         vals["confirm"],
+				"age_private_key": vals["age_private_key"],
+			}, 140*time.Second)
+		} else {
+			c.finishInteractionResponse(s, ic, "**[FXZ harness]** Form xác thực không hợp lệ.", true, deferred)
+			return
+		}
 	}
 
 	if err != nil {
