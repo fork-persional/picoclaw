@@ -50,6 +50,7 @@ type DiscordChannel struct {
 	typingStop               map[string]chan struct{} // chatID → stop signal
 	progress                 *channels.ToolFeedbackAnimator
 	botUserID                string // stored for mention checking
+	ownerUserID              string // owner Discord user ID pinged (`-# <@id>`) on proactive/slash messages
 	bus                      *bus.MessageBus
 	tts                      tts.TTSProvider
 	playTTSFn                func(context.Context, *discordgo.VoiceConnection, string, uint64)
@@ -113,6 +114,7 @@ func NewDiscordChannel(
 		ctx:                      context.Background(),
 		typingStop:               make(map[string]chan struct{}),
 		bus:                      bus,
+		ownerUserID:              resolveDiscordOwnerUserID(os.Getenv("DISCORD_OWNER_USER_ID"), bc.AllowFrom),
 		voiceSSRC:                make(map[string]map[uint32]string),
 		voiceActiveGuild:         make(map[string]bool),
 		liveSessions:             make(map[string]*live.Session),
@@ -266,7 +268,8 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	if isToolFeedback {
 		content = channels.InitialAnimatedToolFeedbackContent(msg.Content)
 	}
-	msgID, err := c.sendChunk(ctx, channelID, content, replyToID)
+	pingOwner := !isToolFeedback && !isVoiceTranscript
+	msgID, err := c.sendChunkWithPing(ctx, channelID, content, replyToID, pingOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +564,60 @@ func (c *DiscordChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bu
 	return c.finalizeTrackedToolFeedbackMessage(ctx, msg.ChatID, msg.Content, c.EditMessage)
 }
 
+func resolveDiscordOwnerUserID(envVal string, allowFrom config.FlexibleStringSlice) string {
+	if v := strings.TrimSpace(envVal); isDiscordSnowflake(v) {
+		return v
+	}
+	for _, entry := range allowFrom {
+		s := strings.TrimSpace(entry)
+		if idx := strings.IndexByte(s, '|'); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		if isDiscordSnowflake(s) {
+			return s
+		}
+	}
+	return ""
+}
+
+func isDiscordSnowflake(s string) bool {
+	if len(s) < 15 || len(s) > 22 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *DiscordChannel) ensureOwnerPing(content string) (string, *discordgo.MessageAllowedMentions) {
+	if c == nil || c.ownerUserID == "" || strings.TrimSpace(content) == "" {
+		return content, nil
+	}
+	am := &discordgo.MessageAllowedMentions{
+		Parse: []discordgo.AllowedMentionType{},
+		Users: []string{c.ownerUserID},
+	}
+	tag := "<@" + c.ownerUserID + ">"
+	if strings.Contains(content, tag) || strings.Contains(content, "<@!"+c.ownerUserID+">") {
+		return content, am
+	}
+	pingLine := "-# " + tag
+	runes := []rune(content)
+	maxContentRunes := 1990 - len([]rune(pingLine)) - 1
+	if len(runes) > maxContentRunes && maxContentRunes > 0 {
+		content = string(runes[:maxContentRunes])
+	}
+	return strings.TrimRight(content, "\n") + "\n" + pingLine, am
+}
+
 func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, replyToID string) (string, error) {
+	return c.sendChunkWithPing(ctx, channelID, content, replyToID, true)
+}
+
+func (c *DiscordChannel) sendChunkWithPing(ctx context.Context, channelID, content, replyToID string, pingOwner bool) (string, error) {
 	content = limitDiscordLinkEmbeds(content, 1)
 	// Use the passed ctx for timeout control
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
@@ -578,7 +634,7 @@ func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, repl
 			err error
 		)
 
-		// If we have an ID, we send the message as "Reply" with RepliedUser allowed so Discord lights up / pings.
+		// If we have a real message ID, send as Reply with RepliedUser allowed so Discord shows a red badge.
 		if replyToID != "" {
 			msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
 				Content: content,
@@ -591,11 +647,32 @@ func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, repl
 				},
 			})
 			if err != nil {
-				// Fall back to plain message if referenced message was deleted.
+				// Fall back to sending with subtle owner ping (e.g. slash interaction ID is not a channel message ID).
+				if pingOwner {
+					pinged, am := c.ensureOwnerPing(content)
+					if am != nil {
+						msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+							Content:         pinged,
+							AllowedMentions: am,
+						})
+					} else {
+						msg, err = c.session.ChannelMessageSend(channelID, content)
+					}
+				} else {
+					msg, err = c.session.ChannelMessageSend(channelID, content)
+				}
+			}
+		} else if pingOwner {
+			pinged, am := c.ensureOwnerPing(content)
+			if am != nil {
+				msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+					Content:         pinged,
+					AllowedMentions: am,
+				})
+			} else {
 				msg, err = c.session.ChannelMessageSend(channelID, content)
 			}
 		} else {
-			// Otherwise, we send a normal message
 			msg, err = c.session.ChannelMessageSend(channelID, content)
 		}
 

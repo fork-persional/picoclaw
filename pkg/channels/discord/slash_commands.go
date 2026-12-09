@@ -646,7 +646,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	}
 
 	cmdText := buildSlashCommandText(data)
-	c.respondInteractionText(s, ic, fmt.Sprintf("Đang xử lý `%s`...", cmdText), false)
+	c.respondInteractionText(s, ic, fmt.Sprintf("Đang xử lý `%s`...", cmdText), true)
 	c.dispatchSlashCommand(ic, user, cmdText)
 }
 
@@ -656,19 +656,19 @@ func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, u
 		peerKind = "direct"
 	}
 	metadata := map[string]string{
-		"user_id":      user.ID,
-		"username":     user.Username,
-		"display_name": user.Username,
-		"guild_id":     ic.GuildID,
-		"channel_id":   ic.ChannelID,
-		"is_dm":        fmt.Sprintf("%t", ic.GuildID == ""),
+		"user_id":        user.ID,
+		"username":       user.Username,
+		"display_name":   user.Username,
+		"guild_id":       ic.GuildID,
+		"channel_id":     ic.ChannelID,
+		"interaction_id": ic.ID,
+		"is_dm":          fmt.Sprintf("%t", ic.GuildID == ""),
 	}
 	inboundCtx := bus.InboundContext{
 		Channel:   c.Name(),
 		ChatID:    ic.ChannelID,
 		ChatType:  peerKind,
 		SenderID:  user.ID,
-		MessageID: ic.ID,
 		Mentioned: true,
 		Raw:       metadata,
 	}

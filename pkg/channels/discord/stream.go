@@ -78,6 +78,7 @@ type discordStreamer struct {
 
 	mu          sync.Mutex
 	msgID       string
+	pingedOwner bool
 	lastContent string
 	lastAt      time.Time
 	failed      bool
@@ -130,10 +131,16 @@ func (s *discordStreamer) Update(ctx context.Context, content string) error {
 			return err
 		}
 		s.msgID = id
+		if replyToID == "" && s.ch != nil && s.ch.ownerUserID != "" {
+			s.pingedOwner = true
+		}
 		if s.onCreatedFn != nil {
 			s.onCreatedFn(s.chatID, id)
 		}
 	} else {
+		if s.pingedOwner && s.ch != nil {
+			rendered, _ = s.ch.ensureOwnerPing(rendered)
+		}
 		if err := s.editFn(ctx, s.chatID, s.msgID, rendered); err != nil {
 			s.failed = true
 			logger.WarnCF("discord", "discord stream edit failed", map[string]any{
@@ -173,6 +180,9 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 	}
 
 	if s.msgID != "" {
+		if s.pingedOwner && s.ch != nil {
+			chunks[0], _ = s.ch.ensureOwnerPing(chunks[0])
+		}
 		if err := s.editFn(ctx, s.chatID, s.msgID, chunks[0]); err != nil {
 			return err
 		}

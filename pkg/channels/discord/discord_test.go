@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/config"
 )
 
 type stubTTSProvider struct{}
@@ -332,5 +334,28 @@ func TestSend_NonToolFeedbackFinalizerStillStartsTTS(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected TTS to start for finalized tracked tool feedback reply")
+	}
+}
+
+func TestResolveDiscordOwnerUserIDAndEnsureOwnerPing(t *testing.T) {
+	if got := resolveDiscordOwnerUserID("", config.FlexibleStringSlice{"not-an-id", "833694103602331688"}); got != "833694103602331688" {
+		t.Fatalf("expected owner ID from AllowFrom, got %q", got)
+	}
+	if got := resolveDiscordOwnerUserID("999999999999999999", config.FlexibleStringSlice{"833694103602331688"}); got != "999999999999999999" {
+		t.Fatalf("expected env owner ID precedence, got %q", got)
+	}
+
+	ch := &DiscordChannel{ownerUserID: "833694103602331688"}
+	msg, am := ch.ensureOwnerPing("### 📊 Quota 9Router\n- **piganh408** — **95%**")
+	if am == nil || len(am.Users) != 1 || am.Users[0] != "833694103602331688" {
+		t.Fatalf("unexpected allowed mentions: %+v", am)
+	}
+	if !strings.HasSuffix(msg, "\n-# <@833694103602331688>") {
+		t.Fatalf("expected subtle -# owner ping suffix, got:\n%s", msg)
+	}
+	// Idempotent when ping already present
+	msg2, _ := ch.ensureOwnerPing(msg)
+	if msg2 != msg {
+		t.Fatalf("expected ensureOwnerPing to be idempotent, got:\n%s", msg2)
 	}
 }
