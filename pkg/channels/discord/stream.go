@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	discordMinStreamThrottle = 700 * time.Millisecond
-	discordStreamMaxRunes    = 1950
-	discordStreamMinFirst    = 16
+	discordMinStreamThrottle      = 700 * time.Millisecond
+	discordStreamMaxRunes         = 1950
+	discordStreamMinFirst         = 16
+	discordStreamMinHeadlineLine  = 20
+	discordStreamMinFirstFallback = 60
 )
 
 // BeginStream implements channels.StreamingCapable.
@@ -45,9 +47,12 @@ func (c *DiscordChannel) BeginStream(_ context.Context, chatID string) (channels
 		minGrowth:        streamCfg.MinGrowthChars,
 		nowFn:            time.Now,
 		sendFn:           c.sendChunk,
-		editFn:           c.EditMessage,
-		deleteFn:         c.DeleteMessage,
-		dismissStatusFn:  c.dismissStatusMessage,
+		sendNoPingFn: func(ctx context.Context, chID, content, replyToID string) (string, error) {
+			return c.sendChunkWithPing(ctx, chID, content, replyToID, false)
+		},
+		editFn:          c.EditMessage,
+		deleteFn:        c.DeleteMessage,
+		dismissStatusFn: c.dismissStatusMessage,
 	}
 	if c.BaseChannel != nil {
 		if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
@@ -70,6 +75,7 @@ type discordStreamer struct {
 
 	nowFn           func() time.Time
 	sendFn          func(ctx context.Context, channelID, content, replyToID string) (string, error)
+	sendNoPingFn    func(ctx context.Context, channelID, content, replyToID string) (string, error)
 	editFn          func(ctx context.Context, chatID, messageID, content string) error
 	deleteFn        func(ctx context.Context, chatID, messageID string) error
 	dismissStatusFn func(ctx context.Context, chatID string) string
@@ -97,7 +103,11 @@ func (s *discordStreamer) Update(ctx context.Context, content string) error {
 	}
 
 	trimmed := strings.TrimSpace(content)
-	if utf8.RuneCountInString(trimmed) < discordStreamMinFirst || isDiscordControlPrefix(trimmed) {
+	if s.msgID == "" {
+		if !isInitialStreamChunkReady(trimmed) {
+			return nil
+		}
+	} else if utf8.RuneCountInString(trimmed) < discordStreamMinFirst || isDiscordControlPrefix(trimmed) {
 		return nil
 	}
 
@@ -198,8 +208,12 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 		s.msgID = id
 	}
 
+	extraSendFn := s.sendNoPingFn
+	if extraSendFn == nil {
+		extraSendFn = s.sendFn
+	}
 	for _, extra := range chunks[1:] {
-		if _, err := s.sendFn(ctx, s.chatID, extra, ""); err != nil {
+		if _, err := extraSendFn(ctx, s.chatID, extra, ""); err != nil {
 			return err
 		}
 	}
@@ -220,6 +234,19 @@ func (s *discordStreamer) Cancel(ctx context.Context) {
 		s.onClearedFn(s.chatID)
 	}
 	s.msgID = ""
+}
+
+func isInitialStreamChunkReady(trimmed string) bool {
+	if utf8.RuneCountInString(trimmed) < discordStreamMinFirst || isDiscordControlPrefix(trimmed) {
+		return false
+	}
+	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+		firstLine := strings.TrimSpace(trimmed[:idx])
+		if utf8.RuneCountInString(firstLine) >= discordStreamMinHeadlineLine {
+			return true
+		}
+	}
+	return utf8.RuneCountInString(trimmed) >= discordStreamMinFirstFallback
 }
 
 func isDiscordControlPrefix(trimmed string) bool {

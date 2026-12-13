@@ -152,3 +152,86 @@ func TestDiscordStreamer_CancelDeletesDraftAndBeginStreamSkipsVoice(t *testing.T
 		t.Fatalf("expected 1s default throttle (>=700ms floor), got %#v", gotSt)
 	}
 }
+
+func TestDiscordStreamer_HeadlineBufferingShortFinalizeAndSinglePingChunks(t *testing.T) {
+	now := time.Unix(1700000100, 0)
+	var pingSends, noPingSends []string
+
+	// 1. Short 25-rune headline fragment without newline stays buffered until headline line finishes.
+	st := &discordStreamer{
+		chatID:           "chan-3",
+		throttleInterval: 700 * time.Millisecond,
+		nowFn:            func() time.Time { return now },
+		sendFn: func(_ context.Context, _, content, _ string) (string, error) {
+			pingSends = append(pingSends, content)
+			return "msg-200", nil
+		},
+		sendNoPingFn: func(_ context.Context, _, content, _ string) (string, error) {
+			noPingSends = append(noPingSends, content)
+			return "msg-201", nil
+		},
+		editFn: func(_ context.Context, _, _, _ string) error { return nil },
+	}
+
+	ctx := context.Background()
+	if err := st.Update(ctx, "### 📊 Báo cáo sáng hôm"); err != nil {
+		t.Fatal(err)
+	}
+	if len(pingSends) != 0 {
+		t.Fatalf("expected partial headline without newline to stay buffered, got %v", pingSends)
+	}
+
+	// Completing the headline line with \n (>= 20 runes) flushes the initial message cleanly.
+	if err := st.Update(ctx, "### 📊 Báo cáo sáng hôm nay\n- CPU 12%"); err != nil {
+		t.Fatal(err)
+	}
+	if len(pingSends) != 1 || !strings.HasPrefix(pingSends[0], "### 📊 Báo cáo sáng hôm nay") {
+		t.Fatalf("expected initial send once complete headline line arrived, got %v", pingSends)
+	}
+
+	// 2. A short final response (< 60 runes) still delivers cleanly via Finalize().
+	var shortSends []string
+	shortSt := &discordStreamer{
+		chatID: "chan-4",
+		sendFn: func(_ context.Context, _, content, _ string) (string, error) {
+			shortSends = append(shortSends, content)
+			return "msg-short", nil
+		},
+	}
+	if err := shortSt.Update(ctx, "Đã xong việc."); err != nil {
+		t.Fatal(err)
+	}
+	if len(shortSends) != 0 {
+		t.Fatalf("expected <60-rune single-line update buffered before Finalize, got %v", shortSends)
+	}
+	if err := shortSt.Finalize(ctx, "Đã xong việc."); err != nil {
+		t.Fatal(err)
+	}
+	if len(shortSends) != 1 || shortSends[0] != "Đã xong việc." {
+		t.Fatalf("expected short response delivered on Finalize, got %v", shortSends)
+	}
+
+	// 3. Multi-chunk Finalize() sends chunk[0] via sendFn and chunks[1:] via sendNoPingFn.
+	var multiPing, multiNoPing []string
+	multiSt := &discordStreamer{
+		chatID: "chan-5",
+		sendFn: func(_ context.Context, _, content, _ string) (string, error) {
+			multiPing = append(multiPing, content)
+			return "msg-m0", nil
+		},
+		sendNoPingFn: func(_ context.Context, _, content, _ string) (string, error) {
+			multiNoPing = append(multiNoPing, content)
+			return "msg-m1", nil
+		},
+	}
+	longBody := strings.Repeat("Dòng báo cáo dài đủ để tách chunk trên Discord.\n", 60)
+	if err := multiSt.Finalize(ctx, longBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(multiPing) != 1 {
+		t.Fatalf("expected exactly 1 pinged chunk on Finalize, got %d", len(multiPing))
+	}
+	if len(multiNoPing) == 0 {
+		t.Fatalf("expected continuation chunks via sendNoPingFn, got 0")
+	}
+}

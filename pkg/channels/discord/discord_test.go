@@ -358,4 +358,9 @@ func TestResolveDiscordOwnerUserIDAndEnsureOwnerPing(t *testing.T) {
 	if msg2 != msg {
 		t.Fatalf("expected ensureOwnerPing to be idempotent, got:\n%s", msg2)
 	}
+	// Leading blank lines are stripped so notification previews begin on the headline
+	trimmedMsg, _ := ch.ensureOwnerPing("\n\r\n### 🚀 Báo cáo sáng\n- OK")
+	if !strings.HasPrefix(trimmedMsg, "### 🚀 Báo cáo sáng") {
+		t.Fatalf("expected leading blank lines stripped, got:\n%q", trimmedMsg)
+	}
 }

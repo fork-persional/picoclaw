@@ -593,6 +593,7 @@ func isDiscordSnowflake(s string) bool {
 }
 
 func (c *DiscordChannel) ensureOwnerPing(content string) (string, *discordgo.MessageAllowedMentions) {
+	content = strings.TrimLeft(content, "\r\n")
 	if c == nil || c.ownerUserID == "" || strings.TrimSpace(content) == "" {
 		return content, nil
 	}
