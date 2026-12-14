@@ -18,17 +18,22 @@ import (
 )
 
 const (
-	modalNPSetPIN            = "fxz_modal_np_set_pin"
-	modalNPUnlock            = "fxz_modal_np_unlock"
-	modalMemoConnect         = "fxz_modal_memo_connect"
-	modalWLConnect           = "fxz_modal_wl_connect"
-	modalRouterAddKey        = "fxz_modal_router_add_key"
-	modalGoogleConnect       = "fxz_modal_google_connect"
-	modalSecVerifyPIN        = "fxz_modal_sec_verify_pin"
-	modalSecResetPIN         = "fxz_modal_sec_reset_pin"
-	modalSecChangePIN        = "fxz_modal_sec_change_pin"
-	modalBackupSetKey        = "fxz_modal_backup_set_key"
-	modalBackupRestorePrefix = "fxz_br|"
+	modalNPSetPIN              = "fxz_modal_np_set_pin"
+	modalNPUnlock              = "fxz_modal_np_unlock"
+	modalMemoConnect           = "fxz_modal_memo_connect"
+	modalWLConnect             = "fxz_modal_wl_connect"
+	modalRouterAddKey          = "fxz_modal_router_add_key"
+	modalGoogleConnect         = "fxz_modal_google_connect"
+	modalGoogleCustomClient    = "fxz_modal_google_custom_client"
+	modalGooglePasteCodePrefix = "fxz_modal_google_paste|"
+	btnGoogleCustomClient      = "fxz_btn_google_custom_client"
+	btnGoogleUseDefault        = "fxz_btn_google_use_default"
+	btnGooglePasteCodePrefix   = "fxz_btn_google_paste|"
+	modalSecVerifyPIN          = "fxz_modal_sec_verify_pin"
+	modalSecResetPIN           = "fxz_modal_sec_reset_pin"
+	modalSecChangePIN          = "fxz_modal_sec_change_pin"
+	modalBackupSetKey          = "fxz_modal_backup_set_key"
+	modalBackupRestorePrefix   = "fxz_br|"
 )
 
 var (
@@ -170,11 +175,15 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 			modalInputRow("api_key", "API Key bí mật (ẩn khỏi chat)", "gsk_... / sk-or-... / AIza...", true, 300),
 		}, true
 
-	case "google-connect":
-		return modalGoogleConnect, "Kết nối Google (Gmail, Calendar, YouTube)", []discordgo.MessageComponent{
-			modalInputRow("client_id", "Client ID (bỏ trống nếu đã lưu)", "Bỏ trống để lấy link cổng đăng nhập Web", false, 200),
-			modalInputRow("client_secret", "Client Secret (bỏ trống nếu đã lưu)", "Bỏ trống nếu đã lưu trong Vault", false, 200),
-			modalInputRow("auth_code", "URL fallback / mã code (tùy chọn)", "Bỏ trống để nhận link Web UI đăng nhập 1 chạm", false, 1500),
+	case "google-custom-client":
+		return modalGoogleCustomClient, "Tự nhập Google Client ID & Secret", []discordgo.MessageComponent{
+			modalInputRow("client_id", "Google OAuth Client ID", "xxx.apps.googleusercontent.com", true, 220),
+			modalInputRow("client_secret", "Google OAuth Client Secret", "GOCSPX-...", true, 220),
+		}, true
+
+	case "google-paste-code":
+		return modalGooglePasteCodePrefix + "sample", "Hoàn tất đăng nhập Google", []discordgo.MessageComponent{
+			modalInputRow("auth_code", "URL fallback (?code=...) hoặc mã code", "Dán nguyên URL http://localhost/?code=... hoặc mã code", true, 1500),
 		}, true
 
 	case "sec-verify-pin":
@@ -380,6 +389,16 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 		return true
 	}
 
+	if cmdName == "google-connect" {
+		deferred := c.deferInteractionResponse(s, ic, true)
+		out, err := callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]any{
+			"guild_id":   ic.GuildID,
+			"channel_id": ic.ChannelID,
+		})
+		c.finishGoogleConnectCard(s, ic, out, err, deferred)
+		return true
+	}
+
 	customID, title, rows, ok := fxzModalSpec(cmdName)
 	if !ok {
 		return false
@@ -463,6 +482,15 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"name":     vals["name"],
 			"api_key":  vals["api_key"],
 		})
+	case modalGoogleCustomClient:
+		out, err = callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]any{
+			"client_id":     vals["client_id"],
+			"client_secret": vals["client_secret"],
+			"guild_id":      ic.GuildID,
+			"channel_id":    ic.ChannelID,
+		})
+		c.finishGoogleConnectCard(s, ic, out, err, deferred)
+		return
 	case modalGoogleConnect:
 		out, err = callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]string{
 			"client_id":     vals["client_id"],
@@ -494,7 +522,14 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"age_private_key": vals["age_private_key"],
 		})
 	default:
-		if strings.HasPrefix(data.CustomID, modalBackupRestorePrefix) {
+		if strings.HasPrefix(data.CustomID, modalGooglePasteCodePrefix) {
+			sid := strings.TrimPrefix(data.CustomID, modalGooglePasteCodePrefix)
+			out, err = callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]any{
+				"auth_code":  vals["auth_code"],
+				"session_id": sid,
+				"channel_id": ic.ChannelID,
+			})
+		} else if strings.HasPrefix(data.CustomID, modalBackupRestorePrefix) {
 			parts := strings.Split(strings.TrimPrefix(data.CustomID, modalBackupRestorePrefix), "|")
 			if len(parts) != 4 {
 				c.finishInteractionResponse(s, ic, "Form khôi phục backup không hợp lệ.", true, deferred)
@@ -561,5 +596,214 @@ func (c *DiscordChannel) finishInteractionResponse(s *discordgo.Session, ic *dis
 		Content: &content,
 	}); err != nil {
 		logger.WarnCF("discord", "Failed to edit deferred interaction response", map[string]any{"error": err.Error()})
+	}
+}
+
+func buildGoogleConnectCardPayload(out map[string]any) (string, []*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+	alreadyHealthy, _ := out["already_healthy"].(bool)
+	hasDefaultJSON, _ := out["has_default_json"].(bool)
+	sessionID, _ := out["session_id"].(string)
+	loginURL, _ := out["login_url"].(string)
+	forceLoginURL, _ := out["force_login_url"].(string)
+	portalURL, _ := out["portal_url"].(string)
+	existingEmail, _ := out["existing_email"].(string)
+	clientSource, _ := out["client_source"].(string)
+	clientType, _ := out["client_type"].(string)
+	redirectURI, _ := out["redirect_uri"].(string)
+	msg, _ := out["message"].(string)
+
+	acctLabel := "Chưa kết nối"
+	if strings.TrimSpace(existingEmail) != "" {
+		acctLabel = "`" + strings.TrimSpace(existingEmail) + "`"
+	}
+
+	sourceLabel := "Tự nhập (Vault)"
+	if clientSource == "default_json" {
+		if clientType == "web" {
+			sourceLabel = "Mặc định Web OAuth (`web`)"
+		} else if clientType != "" {
+			sourceLabel = fmt.Sprintf("Mặc định (`%s`)", clientType)
+		} else {
+			sourceLabel = "Mặc định"
+		}
+	}
+
+	isDomainCB := strings.HasPrefix(strings.ToLower(strings.TrimSpace(redirectURI)), "https://")
+	callbackLabel := "Localhost (dán fallback ngay bên dưới)"
+	if isDomainCB {
+		callbackLabel = "Tự động qua HTTPS domain"
+	}
+
+	color := 0x5865F2
+	if alreadyHealthy {
+		color = 0x22C55E
+	}
+
+	desc := strings.TrimSpace(msg)
+	if desc == "" {
+		desc = "Chọn nút **Đăng nhập Google** để cấp quyền Gmail, Google Calendar & YouTube."
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       "🔐 Kết nối Google OAuth 2.0",
+		Description: desc,
+		Color:       color,
+		Fields: []*discordgo.MessageEmbedField{
+			{Name: "Tài khoản", Value: acctLabel, Inline: true},
+			{Name: "Client OAuth", Value: sourceLabel, Inline: true},
+			{Name: "Callback", Value: callbackLabel, Inline: true},
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Chống tràn 100 Refresh Token · Tái sử dụng token an toàn",
+		},
+	}
+
+	var row1 []discordgo.MessageComponent
+	primaryLogin := strings.TrimSpace(loginURL)
+	loginLabel := "Đăng nhập Google (1 chạm)"
+	if alreadyHealthy && strings.TrimSpace(forceLoginURL) != "" {
+		primaryLogin = strings.TrimSpace(forceLoginURL)
+		loginLabel = "Cấp lại Token / Đổi tài khoản"
+	}
+	if primaryLogin != "" {
+		row1 = append(row1, discordgo.Button{
+			Label: loginLabel,
+			Style: discordgo.LinkButton,
+			URL:   primaryLogin,
+		})
+	}
+	if strings.TrimSpace(portalURL) != "" {
+		row1 = append(row1, discordgo.Button{
+			Label: "Mở Cổng Web UI",
+			Style: discordgo.LinkButton,
+			URL:   strings.TrimSpace(portalURL),
+		})
+	}
+	if strings.TrimSpace(sessionID) != "" {
+		pasteLabel := "Dán link fallback / mã code"
+		pasteStyle := discordgo.PrimaryButton
+		if isDomainCB {
+			pasteLabel = "Dán mã thủ công (dự phòng)"
+			pasteStyle = discordgo.SecondaryButton
+		}
+		row1 = append(row1, discordgo.Button{
+			Label:    pasteLabel,
+			Style:    pasteStyle,
+			CustomID: btnGooglePasteCodePrefix + strings.TrimSpace(sessionID),
+		})
+	}
+
+	row2 := []discordgo.MessageComponent{
+		discordgo.Button{
+			Label:    "Tự nhập Client ID & Secret",
+			Style:    discordgo.SecondaryButton,
+			CustomID: btnGoogleCustomClient,
+		},
+	}
+	if hasDefaultJSON {
+		row2 = append(row2, discordgo.Button{
+			Label:    "Dùng OAuth mặc định",
+			Style:    discordgo.SecondaryButton,
+			CustomID: btnGoogleUseDefault,
+		})
+	}
+
+	var components []discordgo.MessageComponent
+	if len(row1) > 0 {
+		components = append(components, discordgo.ActionsRow{Components: row1})
+	}
+	components = append(components, discordgo.ActionsRow{Components: row2})
+
+	return "", []*discordgo.MessageEmbed{embed}, components
+}
+
+func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *discordgo.InteractionCreate, out map[string]any, callErr error, deferred bool) {
+	if s == nil || ic == nil || ic.Interaction == nil {
+		return
+	}
+	if callErr != nil {
+		errContent := fmt.Sprintf("Không thể khởi tạo Google OAuth: %s", callErr.Error())
+		errComponents := []discordgo.MessageComponent{
+			discordgo.ActionsRow{
+				Components: []discordgo.MessageComponent{
+					discordgo.Button{
+						Label:    "Tự nhập Client ID & Secret",
+						Style:    discordgo.PrimaryButton,
+						CustomID: btnGoogleCustomClient,
+					},
+					discordgo.Button{
+						Label:    "Dùng OAuth mặc định",
+						Style:    discordgo.SecondaryButton,
+						CustomID: btnGoogleUseDefault,
+					},
+				},
+			},
+		}
+		if deferred {
+			_, _ = s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
+				Content:    &errContent,
+				Components: &errComponents,
+			})
+		} else {
+			_ = s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content:    errContent,
+					Components: errComponents,
+					Flags:      discordgo.MessageFlagsEphemeral,
+				},
+			})
+		}
+		return
+	}
+
+	content, embeds, components := buildGoogleConnectCardPayload(out)
+	if deferred {
+		if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
+			Content:    &content,
+			Embeds:     &embeds,
+			Components: &components,
+		}); err != nil {
+			logger.WarnCF("discord", "Failed to edit google-connect card", map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	_ = s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content:    content,
+			Embeds:     embeds,
+			Components: components,
+			Flags:      discordgo.MessageFlagsEphemeral,
+		},
+	})
+}
+
+func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User) {
+	cid := ic.MessageComponentData().CustomID
+	switch {
+	case cid == btnGoogleCustomClient:
+		customID, title, rows, ok := fxzModalSpec("google-custom-client")
+		if ok {
+			c.respondModal(s, ic, customID, title, rows)
+		}
+	case cid == btnGoogleUseDefault:
+		deferred := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseDeferredMessageUpdate,
+		}) == nil
+		out, err := callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]any{
+			"guild_id":    ic.GuildID,
+			"channel_id":  ic.ChannelID,
+			"use_default": true,
+		})
+		c.finishGoogleConnectCard(s, ic, out, err, deferred)
+	case strings.HasPrefix(cid, btnGooglePasteCodePrefix):
+		sid := strings.TrimPrefix(cid, btnGooglePasteCodePrefix)
+		_, title, rows, ok := fxzModalSpec("google-paste-code")
+		if ok {
+			c.respondModal(s, ic, modalGooglePasteCodePrefix+sid, title, rows)
+		}
+	default:
+		c.respondInteractionText(s, ic, "Thao tác nút bấm không hợp lệ hoặc đã cũ.", true)
 	}
 }
