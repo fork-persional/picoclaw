@@ -584,7 +584,9 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	if ic == nil {
 		return
 	}
-	if ic.Type != discordgo.InteractionApplicationCommand && ic.Type != discordgo.InteractionModalSubmit {
+	if ic.Type != discordgo.InteractionApplicationCommand &&
+		ic.Type != discordgo.InteractionModalSubmit &&
+		ic.Type != discordgo.InteractionMessageComponent {
 		return
 	}
 
@@ -616,6 +618,10 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 
 	if ic.Type == discordgo.InteractionModalSubmit {
 		c.handleModalSubmit(s, ic, user)
+		return
+	}
+	if ic.Type == discordgo.InteractionMessageComponent {
+		c.handleComponentInteraction(s, ic, user)
 		return
 	}
 
