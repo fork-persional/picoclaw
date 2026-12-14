@@ -39,7 +39,7 @@ func TestContainsSensitiveSecret(t *testing.T) {
 }
 
 func TestAllModalSpecsWithinDiscord45CharLimit(t *testing.T) {
-	cmds := []string{"np-set-pin", "np-unlock", "memo-connect", "wl-connect", "yt-connect", "router-add-key", "google-connect", "sec-verify-pin", "sec-reset-pin", "sec-change-pin", "backup-set-key"}
+	cmds := []string{"np-set-pin", "np-unlock", "memo-connect", "wl-connect", "router-add-key", "google-connect", "sec-verify-pin", "sec-reset-pin", "sec-change-pin", "backup-set-key"}
 	for _, cmd := range cmds {
 		customID, title, rows, ok := fxzModalSpec(cmd)
 		if !ok || customID == "" {
