@@ -352,7 +352,6 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 		},
 		{Name: "vps-boot-history", Description: "Xem lịch sử khởi động lại VPS, lỗi phát hiện & link tunnel các lần boot"},
 		{Name: "quota", Description: "Kiểm tra % quota còn lại của 9Router (Antigravity, gemini-4-hydrogen...)"},
-		{Name: "yt-connect", Description: "Kết nối tài khoản YouTube cá nhân qua OAuth 2.0 (popup ẩn, 0 chạm code)"},
 		{Name: "yt-my-playlists", Description: "Liệt kê playlist cá nhân (công khai & riêng tư) từ tài khoản YouTube đã nối"},
 		{
 			Name:        "yt-watch",
@@ -447,7 +446,7 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 			},
 		},
 		{Name: "router-add-key", Description: "Popup ẩn thêm API Key (Groq, OpenRouter, Gemini, OpenAI...) vào 9Router-Go"},
-		{Name: "google-connect", Description: "Popup ẩn kết nối Gmail & Google Calendar qua OAuth 2.0"},
+		{Name: "google-connect", Description: "Kết nối Google (Gmail, Calendar & YouTube) qua OAuth 2.0 (chống tràn 100 token)"},
 		{Name: "sec-verify-pin", Description: "Popup ẩn xác thực mã PIN Root 6 số (mở khóa 5 phút thao tác tắt/xóa VPS)"},
 		{
 			Name:        "sec-otp-request",

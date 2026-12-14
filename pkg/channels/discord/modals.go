@@ -22,7 +22,6 @@ const (
 	modalNPUnlock            = "fxz_modal_np_unlock"
 	modalMemoConnect         = "fxz_modal_memo_connect"
 	modalWLConnect           = "fxz_modal_wl_connect"
-	modalYTConnect           = "fxz_modal_yt_connect"
 	modalRouterAddKey        = "fxz_modal_router_add_key"
 	modalGoogleConnect       = "fxz_modal_google_connect"
 	modalSecVerifyPIN        = "fxz_modal_sec_verify_pin"
@@ -164,13 +163,6 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 			modalInputRow("password", "Mật khẩu WaveLink", "Mật khẩu sẽ bị ẩn & mã hóa", true, 128),
 		}, true
 
-	case "yt-connect":
-		return modalYTConnect, "Kết nối YouTube OAuth 2.0", []discordgo.MessageComponent{
-			modalInputRow("client_id", "Bước 1: Google OAuth Client ID", "Bỏ trống ở Bước 2 nếu đã nhập", false, 200),
-			modalInputRow("client_secret", "Bước 1: Google OAuth Client Secret", "Bỏ trống ở Bước 2 nếu đã nhập", false, 200),
-			modalInputRow("auth_code", "Bước 2: URL localhost/?code=... hoặc mã", "Trống ở Bước 1 để nhận link cấp quyền", false, 1500),
-		}, true
-
 	case "router-add-key":
 		return modalRouterAddKey, "Thêm API Key vào 9Router-Go", []discordgo.MessageComponent{
 			modalInputRow("provider", "Tên nhà cung cấp (groq, openrouter...)", "groq / openrouter / gemini / openai", true, 40),
@@ -179,10 +171,10 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 		}, true
 
 	case "google-connect":
-		return modalGoogleConnect, "Kết nối Gmail & Google Calendar", []discordgo.MessageComponent{
-			modalInputRow("client_id", "Bước 1: Google Client ID (trống nếu có)", "Dùng chung /yt-connect nếu đã nhập", false, 200),
-			modalInputRow("client_secret", "Bước 1: Client Secret (trống nếu có)", "Dùng chung /yt-connect nếu đã nhập", false, 200),
-			modalInputRow("auth_code", "Bước 2: URL localhost/?code=... hoặc mã", "Trống ở Bước 1 để nhận link cấp quyền", false, 1500),
+		return modalGoogleConnect, "Kết nối Google (Gmail, Calendar, YouTube)", []discordgo.MessageComponent{
+			modalInputRow("client_id", "Client ID (bỏ trống nếu đã lưu)", "Bỏ trống để lấy link cổng đăng nhập Web", false, 200),
+			modalInputRow("client_secret", "Client Secret (bỏ trống nếu đã lưu)", "Bỏ trống nếu đã lưu trong Vault", false, 200),
+			modalInputRow("auth_code", "URL fallback / mã code (tùy chọn)", "Bỏ trống để nhận link Web UI đăng nhập 1 chạm", false, 1500),
 		}, true
 
 	case "sec-verify-pin":
@@ -465,12 +457,6 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"username": vals["username"],
 			"password": vals["password"],
 		})
-	case modalYTConnect:
-		out, err = callVaultInternalAPI("/internal/vault/youtube/oauth-start", map[string]string{
-			"client_id":     vals["client_id"],
-			"client_secret": vals["client_secret"],
-			"auth_code":     vals["auth_code"],
-		})
 	case modalRouterAddKey:
 		out, err = callVaultInternalAPI("/internal/vault/router/add-apikey", map[string]string{
 			"provider": vals["provider"],
@@ -482,6 +468,7 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"client_id":     vals["client_id"],
 			"client_secret": vals["client_secret"],
 			"auth_code":     vals["auth_code"],
+			"channel_id":    ic.ChannelID,
 		})
 	case modalSecVerifyPIN:
 		out, err = callVaultInternalAPI("/internal/security/verify-pin", map[string]string{
