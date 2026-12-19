@@ -634,6 +634,8 @@ toolLoop:
 			return ToolControlBreak
 		}
 
+		al.rememberWaveLinkDelete(ts, toolName, argsJSON, toolResult)
+
 		if al.hooks != nil {
 			toolResp, decision := al.hooks.AfterTool(turnCtx, &ToolResultHookResponse{
 				Meta:      ts.eventMeta("runTurn", "turn.tool.after"),

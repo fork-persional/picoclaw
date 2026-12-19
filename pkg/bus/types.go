@@ -36,6 +36,9 @@ type InboundContext struct {
 }
 
 type InboundMessage struct {
+	// RootPINVerified is set by the trusted Discord modal handler after verification.
+	RootPINVerified bool `json:"-"`
+
 	Context    InboundContext `json:"context"`
 	Sender     SenderInfo     `json:"sender"`
 	Content    string         `json:"content"`

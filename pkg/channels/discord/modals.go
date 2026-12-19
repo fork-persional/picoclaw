@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sipeed/picoclaw/pkg/bus"
 	"io"
 	"net/http"
 	"os"
@@ -559,6 +560,18 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 	if err != nil {
 		c.finishInteractionResponse(s, ic, fmt.Sprintf("Thao tác bảo mật thất bại: %s", err.Error()), true, deferred)
 		return
+	}
+	if verified, _ := out["ok"].(bool); data.CustomID == modalSecVerifyPIN && verified && c.bus != nil && user != nil {
+		ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+		defer cancel()
+		if err := c.bus.PublishInbound(ctx, bus.InboundMessage{
+			RootPINVerified: true,
+			Context: bus.InboundContext{
+				Channel: c.Name(), ChatID: ic.ChannelID, SpaceID: ic.GuildID, SenderID: user.ID,
+			},
+		}); err != nil {
+			logger.WarnCF("discord", "Unable to notify agent of Root PIN verification", map[string]any{"error": err.Error()})
+		}
 	}
 	msg, _ := out["message"].(string)
 	if msg == "" {
