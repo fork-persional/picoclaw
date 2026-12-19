@@ -71,18 +71,18 @@ func blockedWaveLinkDelete(name string, arguments []byte, result *tools.ToolResu
 	}
 }
 
-func (al *AgentLoop) rememberWaveLinkDelete(ts *turnState, name string, arguments []byte, result *tools.ToolResult) {
+func (al *AgentLoop) rememberWaveLinkDelete(ts *turnState, name string, arguments []byte, result *tools.ToolResult) bool {
 	in := ts.opts.Dispatch.InboundContext
 	if in == nil {
-		return
+		return false
 	}
 	key, eligible := waveLinkDeleteKey(*in)
 	if !eligible {
-		return
+		return false
 	}
 	call, blocked := blockedWaveLinkDelete(name, arguments, result)
 	if !blocked {
-		return
+		return false
 	}
 	next := &pendingWaveLinkDelete{
 		turnID: ts.turnID, registry: ts.agent.Tools, expires: time.Now().Add(pendingWaveLinkDeleteTTL),
@@ -93,18 +93,19 @@ func (al *AgentLoop) rememberWaveLinkDelete(ts *turnState, name string, argument
 		if previous.turnID == ts.turnID && time.Now().Before(previous.expires) {
 			for _, existing := range previous.calls {
 				if existing.name == call.name && slices.Equal(existing.ids, call.ids) {
-					return
+					return true
 				}
 			}
 			next.calls = append(slices.Clone(previous.calls), call)
 		}
 		if !al.pendingWaveLinkDeletes.CompareAndSwap(key, previous, next) {
-			return
+			return false
 		}
 	} else if _, loaded := al.pendingWaveLinkDeletes.LoadOrStore(key, next); loaded {
-		return
+		return false
 	}
 	time.AfterFunc(time.Until(next.expires), func() { al.pendingWaveLinkDeletes.CompareAndDelete(key, next) })
+	return true
 }
 
 func (al *AgentLoop) takeWaveLinkDelete(msg bus.InboundMessage) *pendingWaveLinkDelete {

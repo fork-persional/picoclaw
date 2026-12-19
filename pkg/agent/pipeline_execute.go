@@ -634,7 +634,9 @@ toolLoop:
 			return ToolControlBreak
 		}
 
-		al.rememberWaveLinkDelete(ts, toolName, argsJSON, toolResult)
+		if al.rememberWaveLinkDelete(ts, toolName, argsJSON, toolResult) {
+			toolResult.ForLLM += "\nYêu cầu WaveLink này đang chờ xác thực. Hãy hướng dẫn: Bấm nút Xác thực PIN (`/sec-verify-pin`) để tiếp tục. Agent sẽ chạy đúng yêu cầu đang chờ sau khi xác thực thành công."
+		}
 
 		if al.hooks != nil {
 			toolResp, decision := al.hooks.AfterTool(turnCtx, &ToolResultHookResponse{

@@ -792,9 +792,11 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 	})
 }
 
-func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User) {
+func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
 	cid := ic.MessageComponentData().CustomID
 	switch {
+	case strings.HasPrefix(cid, commandButtonPrefix):
+		c.handleCommandButton(s, ic, user, strings.TrimPrefix(cid, commandButtonPrefix))
 	case cid == btnGoogleCustomClient:
 		customID, title, rows, ok := fxzModalSpec("google-custom-client")
 		if ok {
