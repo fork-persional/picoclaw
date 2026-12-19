@@ -212,10 +212,16 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 	if extraSendFn == nil {
 		extraSendFn = s.sendFn
 	}
+	lastID := s.msgID
 	for _, extra := range chunks[1:] {
-		if _, err := extraSendFn(ctx, s.chatID, extra, ""); err != nil {
+		id, err := extraSendFn(ctx, s.chatID, extra, "")
+		if err != nil {
 			return err
 		}
+		lastID = id
+	}
+	if s.ch != nil {
+		s.ch.attachCommandButtons(ctx, s.chatID, lastID, finalText)
 	}
 	return nil
 }

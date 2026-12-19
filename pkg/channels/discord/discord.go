@@ -256,6 +256,9 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 		safeMsg := msg
 		safeMsg.Content = content
 		if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, safeMsg); handled {
+			if len(msgIDs) > 0 {
+				c.attachCommandButtons(ctx, channelID, msgIDs[len(msgIDs)-1], content)
+			}
 			return msgIDs, nil
 		}
 	}
@@ -275,8 +278,13 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	}
 	if isToolFeedback {
 		c.RecordToolFeedbackMessage(channelID, msgID, msg.Content)
-	} else if hasTrackedMsg {
-		c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+	} else {
+		if !isVoiceTranscript {
+			c.attachCommandButtons(ctx, channelID, msgID, content)
+		}
+		if hasTrackedMsg {
+			c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+		}
 	}
 	return []string{msgID}, nil
 }

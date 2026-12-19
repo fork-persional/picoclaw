@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sipeed/picoclaw/pkg/bus"
 	"io"
 	"net/http"
 	"os"
@@ -560,6 +561,18 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 		c.finishInteractionResponse(s, ic, fmt.Sprintf("Thao tác bảo mật thất bại: %s", err.Error()), true, deferred)
 		return
 	}
+	if verified, _ := out["ok"].(bool); data.CustomID == modalSecVerifyPIN && verified && c.bus != nil && user != nil {
+		ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+		defer cancel()
+		if err := c.bus.PublishInbound(ctx, bus.InboundMessage{
+			RootPINVerified: true,
+			Context: bus.InboundContext{
+				Channel: c.Name(), ChatID: ic.ChannelID, SpaceID: ic.GuildID, SenderID: user.ID,
+			},
+		}); err != nil {
+			logger.WarnCF("discord", "Unable to notify agent of Root PIN verification", map[string]any{"error": err.Error()})
+		}
+	}
 	msg, _ := out["message"].(string)
 	if msg == "" {
 		msg = "Đã xác nhận và lưu mã hóa thành công trên server."
@@ -779,9 +792,11 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 	})
 }
 
-func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User) {
+func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
 	cid := ic.MessageComponentData().CustomID
 	switch {
+	case strings.HasPrefix(cid, commandButtonPrefix):
+		c.handleCommandButton(s, ic, user, strings.TrimPrefix(cid, commandButtonPrefix))
 	case cid == btnGoogleCustomClient:
 		customID, title, rows, ok := fxzModalSpec("google-custom-client")
 		if ok {
