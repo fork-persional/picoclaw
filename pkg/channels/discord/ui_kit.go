@@ -231,6 +231,7 @@ func uiActionRow(items ...discordgo.MessageComponent) discordgo.ActionsRow {
 
 func uiSelectMenuRow(customID, placeholder string, options []discordgo.SelectMenuOption) discordgo.ActionsRow {
 	seen := make(map[string]bool, len(options))
+	hasDefault := false
 	clean := make([]discordgo.SelectMenuOption, 0, min(len(options), 25))
 	for _, opt := range options {
 		val := strings.TrimSpace(opt.Value)
@@ -243,6 +244,13 @@ func uiSelectMenuRow(customID, placeholder string, options []discordgo.SelectMen
 		opt.Label = lbl
 		if opt.Description != "" {
 			opt.Description = uiOneLine(opt.Description, 100)
+		}
+		if opt.Default {
+			if hasDefault {
+				opt.Default = false
+			} else {
+				hasDefault = true
+			}
 		}
 		clean = append(clean, opt)
 		if len(clean) >= 25 {
@@ -306,27 +314,62 @@ func uiErrorEmbed(title, desc string) *discordgo.MessageEmbed {
 
 func filterNonEmptyRows(rows ...discordgo.MessageComponent) []discordgo.MessageComponent {
 	var out []discordgo.MessageComponent
+	seenCustomIDs := make(map[string]bool)
 	for _, r := range rows {
 		if r == nil {
 			continue
 		}
-		if ar, ok := r.(discordgo.ActionsRow); ok {
-			if len(ar.Components) == 0 {
-				continue
-			}
-			// Guard against empty SelectMenu which Discord rejects with 400.
-			valid := true
-			for _, child := range ar.Components {
-				if sm, isSM := child.(discordgo.SelectMenu); isSM && len(sm.Options) == 0 {
-					valid = false
-					break
+		ar, ok := r.(discordgo.ActionsRow)
+		if !ok {
+			continue
+		}
+		if len(ar.Components) == 0 {
+			continue
+		}
+		cleanChildren := make([]discordgo.MessageComponent, 0, len(ar.Components))
+		for _, child := range ar.Components {
+			switch item := child.(type) {
+			case discordgo.Button:
+				if item.Label == "" {
+					continue
 				}
+				if item.Style == discordgo.LinkButton {
+					if item.URL == "" {
+						continue
+					}
+					item.CustomID = ""
+				} else {
+					if item.CustomID == "" {
+						continue
+					}
+					if seenCustomIDs[item.CustomID] {
+						logger.WarnCF("discord", "Dropped duplicate button CustomID in message", map[string]any{"custom_id": item.CustomID})
+						continue
+					}
+					seenCustomIDs[item.CustomID] = true
+				}
+				cleanChildren = append(cleanChildren, item)
+			case discordgo.SelectMenu:
+				if item.CustomID == "" || len(item.Options) == 0 {
+					continue
+				}
+				if seenCustomIDs[item.CustomID] {
+					logger.WarnCF("discord", "Dropped duplicate select CustomID in message", map[string]any{"custom_id": item.CustomID})
+					continue
+				}
+				seenCustomIDs[item.CustomID] = true
+				cleanChildren = append(cleanChildren, item)
+			default:
+				cleanChildren = append(cleanChildren, child)
 			}
-			if !valid {
-				continue
+			if len(cleanChildren) >= 5 {
+				break
 			}
 		}
-		out = append(out, r)
+		if len(cleanChildren) == 0 {
+			continue
+		}
+		out = append(out, discordgo.ActionsRow{Components: cleanChildren})
 		if len(out) >= 5 {
 			break
 		}
@@ -351,7 +394,14 @@ func (c *DiscordChannel) sendInteractionCard(s *discordgo.Session, ic *discordgo
 			Components:      &components,
 			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
 		}); err != nil {
-			logger.WarnCF("discord", "Failed to edit interaction card", map[string]any{"error": err.Error()})
+			logger.WarnCF("discord", "Failed to edit interaction card; retrying without components", map[string]any{"error": err.Error()})
+			noComps := []discordgo.MessageComponent{}
+			_, _ = s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
+				Content:         &empty,
+				Embeds:          &embeds,
+				Components:      &noComps,
+				AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+			})
 		}
 		return
 	}

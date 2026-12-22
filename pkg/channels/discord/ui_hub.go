@@ -277,12 +277,13 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 			return
 		}
 		targetCmd := parts[1]
-		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, targetCmd) {
+		forceEphemeral := ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, targetCmd)
+		if forceEphemeral && (targetCmd == "clear-chat" || targetCmd == "vps-start" || targetCmd == "vps-restart") {
 			embed, rows := buildWrongChannelEmbed(targetCmd, c.policy.allowedChannelsHint(targetCmd))
 			c.sendInteractionCard(s, ic, embed, true, false, rows...)
 			return
 		}
-		c.handleUIGoCommand(s, ic, user, targetCmd, parts[2:]...)
+		c.handleUIGoCommand(s, ic, user, targetCmd, forceEphemeral, parts[2:]...)
 		return
 
 	case "ai":
@@ -336,7 +337,7 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 			c.showJiraDetailCard(s, ic, data.Values[0], true)
 			return
 		}
-		c.showJiraCard(s, ic, user, filter, true)
+		c.showJiraCard(s, ic, user, filter, true, false)
 		return
 
 	case "lark":
@@ -344,7 +345,7 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 		if len(parts) >= 2 {
 			fmt.Sscanf(parts[1], "%d", &days)
 		}
-		c.showLarkCard(s, ic, user, "", days, true)
+		c.showLarkCard(s, ic, user, "", days, true, false)
 		return
 
 	case "backup":
@@ -370,10 +371,35 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 		uiActionRow(uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.PrimaryButton)))
 }
 
-func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmd string, args ...string) {
+func (c *DiscordChannel) defaultHubCategoryForChannel(channelID string) string {
+	if c == nil || c.policy == nil || strings.TrimSpace(channelID) == "" {
+		return "infra"
+	}
+	hasInfra := c.policy.isCommandAllowed(channelID, "vps-restart") || c.policy.isCommandAllowed(channelID, "np-status")
+	if hasInfra {
+		return "infra"
+	}
+	switch {
+	case c.policy.isCommandAllowed(channelID, "memo-list"):
+		return "memo"
+	case c.policy.isCommandAllowed(channelID, "yt-watch") || c.policy.isCommandAllowed(channelID, "wl-list"):
+		return "media"
+	case c.policy.isCommandAllowed(channelID, "watch-pr") || c.policy.isCommandAllowed(channelID, "list-watch"):
+		return "github"
+	case c.policy.isCommandAllowed(channelID, "daily-report") || c.policy.isCommandAllowed(channelID, "jira") || c.policy.isCommandAllowed(channelID, "lark"):
+		return "work"
+	case c.policy.isCommandAllowed(channelID, "memory"):
+		return "memory"
+	default:
+		return "infra"
+	}
+}
+
+func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmd string, forceEphemeral bool, args ...string) {
+	eph := forceEphemeral
 	switch cmd {
 	case "fxz":
-		cat := "infra"
+		cat := c.defaultHubCategoryForChannel(ic.ChannelID)
 		if len(args) > 0 && args[0] != "" {
 			cat = args[0]
 		}
@@ -384,39 +410,39 @@ func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.I
 	case "vc-join", "vc-leave":
 		c.handleVoiceSlashCommand(s, ic, user, cmd)
 	case "check-server":
-		c.showServerVitalsCard(s, ic, "all", false, false)
+		c.showServerVitalsCard(s, ic, "all", false, eph)
 	case "ram":
-		c.showServerVitalsCard(s, ic, "ram", false, false)
+		c.showServerVitalsCard(s, ic, "ram", false, eph)
 	case "services":
-		c.showServerVitalsCard(s, ic, "services", false, false)
+		c.showServerVitalsCard(s, ic, "services", false, eph)
 	case "docker":
-		c.showServerVitalsCard(s, ic, "docker", false, false)
+		c.showServerVitalsCard(s, ic, "docker", false, eph)
 	case "tunnels":
-		c.showTunnelsCard(s, ic, false, false)
+		c.showTunnelsCard(s, ic, false, eph)
 	case "np-status":
-		c.showNPStatusCard(s, ic, false, false)
+		c.showNPStatusCard(s, ic, false, eph)
 	case "np-metrics":
-		c.showNPMetricsCard(s, ic, false, false)
+		c.showNPMetricsCard(s, ic, false, eph)
 	case "np-audit":
-		c.showNPAuditCard(s, ic, false, false)
+		c.showNPAuditCard(s, ic, false, eph)
 	case "np-logs":
 		target := ""
 		if len(args) > 0 {
 			target = args[0]
 		}
-		c.showNPLogsView(s, ic, target, 35, false, false)
+		c.showNPLogsView(s, ic, target, 35, false, eph)
 	case "vps-start":
-		c.showVPSControlPicker(s, ic, "start", false, false)
+		c.showVPSControlPicker(s, ic, "start", false, eph)
 	case "vps-restart":
-		c.showVPSControlPicker(s, ic, "restart", false, false)
+		c.showVPSControlPicker(s, ic, "restart", false, eph)
 	case "vps-boot-history":
-		c.showBootHistoryCard(s, ic, false, false)
+		c.showBootHistoryCard(s, ic, false, eph)
 	case "np-lock":
 		c.handleNPLockCard(s, ic, user)
 	case "sec-otp-request":
 		c.showOTPRequestPicker(s, ic, false)
 	case "backup-list":
-		c.showBackupListCard(s, ic, "all", "daily", false, false)
+		c.showBackupListCard(s, ic, "all", "daily", false, true)
 	case "backup-restore":
 		c.showBackupRestoreStudio(s, ic, "wavelink", "daily", "verify_only", false, false)
 	case "google-connect":
@@ -427,7 +453,7 @@ func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.I
 		})
 		c.finishGoogleConnectCard(s, ic, out, err, deferred)
 	case "quota":
-		c.showQuotaCard(s, ic, false, false)
+		c.showQuotaCard(s, ic, false, eph)
 	case "router-oauth":
 		c.showRouterOAuthPicker(s, ic, false)
 	case "yt-watch", "yt-my-playlists":
@@ -436,47 +462,47 @@ func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.I
 		}
 		c.showYouTubeWatchAccounts(s, ic, 0)
 	case "yt-unwatch":
-		c.showYouTubeUnwatchPicker(s, ic, false, false)
+		c.showYouTubeUnwatchPicker(s, ic, false, eph)
 	case "yt-list":
-		c.showYouTubeListCard(s, ic, false, false)
+		c.showYouTubeListCard(s, ic, false, eph)
 	case "yt-sync":
-		c.showYouTubeSyncCard(s, ic, "", false, false, false)
+		c.showYouTubeSyncCard(s, ic, "", false, false, eph)
 	case "wl-stats":
-		c.showWaveLinkStatsCard(s, ic, false, false)
+		c.showWaveLinkStatsCard(s, ic, false, eph)
 	case "wl-list":
-		c.showWaveLinkListCard(s, ic, "", false, false)
+		c.showWaveLinkListCard(s, ic, "", false, eph)
 	case "memo-accounts":
-		c.showMemoAccountsCard(s, ic, false, false)
+		c.showMemoAccountsCard(s, ic, false, eph)
 	case "memo-list":
-		c.showMemoListCard(s, ic, "", "", false, false)
+		c.showMemoListCard(s, ic, "", "", false, eph)
 	case "memo-read":
-		c.showMemoReadPicker(s, ic, "", false, false)
+		c.showMemoReadPicker(s, ic, "", false, eph)
 	case "list-watch":
-		c.showWatchListCard(s, ic, false, false)
+		c.showWatchListCard(s, ic, false, eph)
 	case "unwatch-repo":
-		c.showUnwatchRepoPicker(s, ic, false, false)
+		c.showUnwatchRepoPicker(s, ic, false, eph)
 	case "unwatch-pr":
-		c.showUnwatchPRPicker(s, ic, false, false)
+		c.showUnwatchPRPicker(s, ic, false, eph)
 	case "pr-review":
-		c.showPRReviewPicker(s, ic, false, false)
+		c.showPRReviewPicker(s, ic, false, eph)
 	case "pr-limit":
-		c.showPRLimitCard(s, ic, false, false)
+		c.showPRLimitCard(s, ic, false, eph)
 	case "memory":
-		c.showMemoryCard(s, ic, "", false, false)
+		c.showMemoryCard(s, ic, "", false, eph)
 	case "forget":
-		c.showForgetMemoryPicker(s, ic, false, false)
+		c.showForgetMemoryPicker(s, ic, false, eph)
 	case "notes":
-		c.showNotesCard(s, ic, "", "", false, false)
+		c.showNotesCard(s, ic, "", "", false, eph)
 	case "weather":
-		c.showWeatherCard(s, ic, "", false, false)
+		c.showWeatherCard(s, ic, "", false, eph)
 	case "set-weather":
 		c.showSetWeatherPicker(s, ic, false)
 	case "jira":
-		c.showJiraCard(s, ic, user, "active", false)
+		c.showJiraCard(s, ic, user, "active", false, eph)
 	case "lark":
-		c.showLarkCard(s, ic, user, "", 1, false)
+		c.showLarkCard(s, ic, user, "", 1, false, eph)
 	default:
-		embed, rows := buildControlHubCard("infra")
+		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
 	}
 }

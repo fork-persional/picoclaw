@@ -33,7 +33,8 @@ func (c *DiscordChannel) handleYouTubeWatchSlash(s *discordgo.Session, ic *disco
 }
 
 func (c *DiscordChannel) handleYouTubeWatchComponent(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "yt-watch") {
+	isEphemeralCard := ic.Message != nil && (ic.Message.Flags&discordgo.MessageFlagsEphemeral) != 0
+	if !isEphemeralCard && ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "yt-watch") {
 		embed, rows := buildWrongChannelEmbed("yt-watch", c.policy.allowedChannelsHint("yt-watch"))
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
 		return
@@ -260,7 +261,14 @@ func (c *DiscordChannel) editYouTubeWatchEmbed(s *discordgo.Session, ic *discord
 		Components:      &cleanRows,
 		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
 	}); err != nil {
-		logger.WarnCF("discord", "Failed to edit YouTube watch interaction", map[string]any{"error": err.Error()})
+		logger.WarnCF("discord", "Failed to edit YouTube watch interaction; retrying without components", map[string]any{"error": err.Error()})
+		noComps := []discordgo.MessageComponent{}
+		_, _ = s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
+			Content:         &empty,
+			Embeds:          &embeds,
+			Components:      &noComps,
+			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+		})
 	}
 }
 

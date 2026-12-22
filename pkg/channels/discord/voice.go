@@ -167,9 +167,10 @@ func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *disco
 	if cmdName == "vc-leave" {
 		vc, exists := s.VoiceConnections[ic.GuildID]
 		if exists && vc != nil {
+			deferred := c.deferInteractionResponse(s, ic, false)
 			_ = vc.Disconnect(c.ctx)
 			embed := uiEmbed("👋 Đã rời phòng thoại", "JARVIS đã ngắt kết nối khỏi phòng thoại hiện tại.", uiColorPrimary, nil, "")
-			c.sendInteractionCard(s, ic, embed, false, false, uiActionRow(
+			c.sendInteractionCard(s, ic, embed, false, deferred, uiActionRow(
 				uiButton("ui:vc:join", "Tham gia lại phòng thoại", discordgo.SuccessButton),
 			))
 		} else {

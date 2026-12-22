@@ -799,7 +799,7 @@ func (c *DiscordChannel) runPRLimitCard(s *discordgo.Session, ic *discordgo.Inte
 
 // --- Jira & Lark ---
 
-func (c *DiscordChannel) showJiraCard(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, filter string, fromComponent bool) {
+func (c *DiscordChannel) showJiraCard(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, filter string, fromComponent, ephemeral bool) {
 	if filter == "" {
 		filter = "active"
 	}
@@ -807,18 +807,23 @@ func (c *DiscordChannel) showJiraCard(s *discordgo.Session, ic *discordgo.Intera
 	if fromComponent {
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
-		deferred = c.deferInteractionResponse(s, ic, false)
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
 	}
 	out, err := callUIAPI("jira_issues", map[string]any{"filter": filter})
 	if err == nil && uiBool(out, "fallback_to_agent") {
+		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "jira") {
+			embed, rows := buildWrongChannelEmbed("jira", c.policy.allowedChannelsHint("jira"))
+			c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
+			return
+		}
 		c.ensureUIStore().setPendingCommand(ic.ChannelID, "jira")
 		embed := uiEmbed("📌 Công việc Jira", fmt.Sprintf("Đang tải danh sách công việc Jira (**%s**), kết quả sẽ hiển thị ngay tại kênh này.", friendlyJiraFilter(filter)), uiColorPrimary, nil, "")
-		c.sendInteractionCard(s, ic, embed, true, deferred)
+		c.sendInteractionCard(s, ic, embed, ephemeral, deferred)
 		c.dispatchSlashCommand(ic, user, fmt.Sprintf("/jira filter=%q", filter))
 		return
 	}
 	if err != nil {
-		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tải công việc Jira", err.Error()), false, deferred,
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tải công việc Jira", err.Error()), ephemeral, deferred,
 			uiActionRow(uiButton("ui:jira:"+filter, "Thử lại", discordgo.PrimaryButton)))
 		return
 	}
@@ -873,7 +878,7 @@ func (c *DiscordChannel) showJiraCard(s *discordgo.Session, ic *discordgo.Intera
 		filterRow = append(filterRow, uiLinkButton("Mở Jira", baseURL))
 	}
 	rows = append(rows, uiActionRow(filterRow...))
-	c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
 }
 
 func (c *DiscordChannel) showJiraDetailCard(s *discordgo.Session, ic *discordgo.InteractionCreate, issueKey string, fromComponent bool) {
@@ -918,7 +923,7 @@ func (c *DiscordChannel) showJiraDetailCard(s *discordgo.Session, ic *discordgo.
 	c.sendInteractionCard(s, ic, embed, false, deferred, uiActionRow(btns...))
 }
 
-func (c *DiscordChannel) showLarkCard(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, date string, days int, fromComponent bool) {
+func (c *DiscordChannel) showLarkCard(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, date string, days int, fromComponent, ephemeral bool) {
 	if days < 1 {
 		days = 1
 	}
@@ -929,13 +934,18 @@ func (c *DiscordChannel) showLarkCard(s *discordgo.Session, ic *discordgo.Intera
 	if fromComponent {
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
-		deferred = c.deferInteractionResponse(s, ic, false)
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
 	}
 	out, err := callUIAPI("lark_schedule", map[string]any{"date": date, "days": days})
 	if err == nil && uiBool(out, "fallback_to_agent") {
+		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "lark") {
+			embed, rows := buildWrongChannelEmbed("lark", c.policy.allowedChannelsHint("lark"))
+			c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
+			return
+		}
 		c.ensureUIStore().setPendingCommand(ic.ChannelID, "lark")
 		embed := uiEmbed("📅 Lịch học", fmt.Sprintf("Đang tải lịch học (%d ngày tới), kết quả sẽ hiển thị ngay tại kênh này.", days), uiColorPrimary, nil, "")
-		c.sendInteractionCard(s, ic, embed, true, deferred)
+		c.sendInteractionCard(s, ic, embed, ephemeral, deferred)
 		cmd := fmt.Sprintf("/lark days=%d", days)
 		if date != "" {
 			cmd = fmt.Sprintf("/lark date=%q days=%d", date, days)
@@ -944,7 +954,7 @@ func (c *DiscordChannel) showLarkCard(s *discordgo.Session, ic *discordgo.Intera
 		return
 	}
 	if err != nil {
-		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tải lịch học", err.Error()), false, deferred,
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tải lịch học", err.Error()), ephemeral, deferred,
 			uiActionRow(uiButton(fmt.Sprintf("ui:lark:%d", days), "Thử lại", discordgo.PrimaryButton)))
 		return
 	}
@@ -990,7 +1000,7 @@ func (c *DiscordChannel) showLarkCard(s *discordgo.Session, ic *discordgo.Intera
 		desc = strings.Join(lines, "\n\n")
 	}
 	embed := uiEmbed("📅 Lịch học · "+rangeLabel, desc, uiColorPrimary, nil, fmt.Sprintf("%s → %s", uiStr(out, "start_date"), uiStr(out, "end_date")))
-	c.sendInteractionCard(s, ic, embed, false, deferred, uiActionRow(
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, uiActionRow(
 		uiButton("ui:lark:1", "Hôm nay", styleIf(days == 1)),
 		uiButton("ui:lark:3", "3 ngày tới", styleIf(days == 3)),
 		uiButton("ui:lark:7", "7 ngày tới", styleIf(days == 7)),
@@ -1326,7 +1336,7 @@ func (c *DiscordChannel) handleBackupComponent(s *discordgo.Session, ic *discord
 		return
 	}
 	switch parts[0] {
-	case "list":
+	case "list", "list_refresh":
 		target, tier := "all", "daily"
 		if len(parts) >= 2 && parts[1] != "" {
 			target = parts[1]
@@ -1446,7 +1456,7 @@ func (c *DiscordChannel) showBackupListCard(s *discordgo.Session, ic *discordgo.
 		uiButton(fmt.Sprintf("ui:backup:list:%s:daily", target), "Hằng ngày", styleIf(tier == "daily")),
 		uiButton(fmt.Sprintf("ui:backup:list:%s:weekly", target), "Hằng tuần", styleIf(tier == "weekly")),
 		uiButton(fmt.Sprintf("ui:backup:list:%s:monthly", target), "Hằng tháng", styleIf(tier == "monthly")),
-		uiButton(fmt.Sprintf("ui:backup:list:%s:%s", target, tier), "Làm mới", discordgo.SecondaryButton),
+		uiButton(fmt.Sprintf("ui:backup:list_refresh:%s:%s", target, tier), "Làm mới", discordgo.SecondaryButton),
 	)
 	restoreTarget := target
 	if restoreTarget == "all" {

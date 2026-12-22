@@ -678,7 +678,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	// Route every single Discord command through real interactive UI!
 	switch cmdName {
 	case "fxz":
-		embed, rows := buildControlHubCard("infra")
+		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
 		return
 	case "clear-chat":
@@ -911,14 +911,14 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 
 	// --- Jira & Lark ---
 	case "jira":
-		c.showJiraCard(s, ic, user, slashOptionString(data, "filter"), false)
+		c.showJiraCard(s, ic, user, slashOptionString(data, "filter"), false, false)
 		return
 	case "lark":
 		days, hasDays := slashOptionInt(data, "days")
 		if !hasDays {
 			days = 1
 		}
-		c.showLarkCard(s, ic, user, slashOptionString(data, "date"), days, false)
+		c.showLarkCard(s, ic, user, slashOptionString(data, "date"), days, false, false)
 		return
 	}
 
