@@ -239,8 +239,8 @@ func buildBackupRestoreModal(target, tier, file, mode string, drop bool) (custom
 		confirmDefault = ""
 	}
 	rows = []discordgo.MessageComponent{
-		modalInputRow("otp_code", "Mã OTP 6 số nhận từ Gmail", "Chạy /backup-restore send_otp:true nếu chưa có", true, 6),
-		modalInputRowWithValue("file", "Tên file trên Drive (mặc định latest)", "latest", file, true, 120),
+		modalInputRow("otp_code", "Mã OTP 6 số nhận từ Gmail", "Nhập mã OTP 6 số vừa nhận từ Gmail", true, 6),
+		modalInputRowWithValue("file", "Tên bản sao lưu (mặc định mới nhất)", "latest", file, true, 120),
 		modalInputRowWithValue("confirm", "Xác nhận (gõ RESTORE hoặc VERIFY)", "Gõ RESTORE để nạp dữ liệu thật", confirmDefault, true, 12),
 		modalInputRow("age_private_key", "Khóa Age (để trống nếu đã lưu Vault)", "AGE-SECRET-KEY-1... (tùy chọn)", false, 128),
 	}
@@ -249,140 +249,63 @@ func buildBackupRestoreModal(target, tier, file, mode string, drop bool) (custom
 
 func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
 	if cmdName == "np-lock" {
-		deferred := c.deferInteractionResponse(s, ic, true)
-		out, err := callVaultInternalAPI("/internal/vault/pin/lock", map[string]string{"user_id": user.ID})
-		var text string
-		if err != nil {
-			text = fmt.Sprintf("Lỗi khóa phiên Root: %s", err.Error())
-		} else {
-			msg, _ := out["message"].(string)
-			text = msg
-		}
-		c.finishInteractionResponse(s, ic, text, true, deferred)
+		c.handleNPLockCard(s, ic, user)
 		return true
 	}
 
 	if cmdName == "sec-otp-request" {
-		deferred := c.deferInteractionResponse(s, ic, true)
-		purpose := "reset_pin"
-		for _, opt := range ic.ApplicationCommandData().Options {
-			if opt.Name == "purpose" && strings.TrimSpace(opt.StringValue()) != "" {
-				purpose = strings.TrimSpace(opt.StringValue())
-			}
-		}
-		out, err := callVaultInternalAPI("/internal/security/otp-request", map[string]string{
-			"purpose": purpose,
-			"detail":  "Yêu cầu từ Discord slash command /sec-otp-request",
-		})
-		var text string
-		if err != nil {
-			text = fmt.Sprintf("**Bảo mật** · Lỗi gửi OTP Gmail: %s", err.Error())
+		purpose := slashOptionString(ic.ApplicationCommandData(), "purpose")
+		if purpose == "" {
+			c.showOTPRequestPicker(s, ic, false)
 		} else {
-			msg, _ := out["message"].(string)
-			text = "**Bảo mật** · " + msg
+			c.runOTPRequestCard(s, ic, purpose, "", false)
 		}
-		c.finishInteractionResponse(s, ic, text, true, deferred)
 		return true
 	}
 
 	if cmdName == "router-oauth" {
-		deferred := c.deferInteractionResponse(s, ic, true)
-		provider := ""
-		for _, opt := range ic.ApplicationCommandData().Options {
-			if opt.Name == "provider" {
-				provider = strings.TrimSpace(opt.StringValue())
-			}
-		}
-		out, err := callVaultInternalAPI("/internal/vault/router/oauth-start", map[string]string{
-			"provider":   provider,
-			"channel_id": ic.ChannelID,
-		})
-		var text string
-		if err != nil {
-			text = fmt.Sprintf("Không thể tạo link OAuth `%s`: %s", provider, err.Error())
+		provider := slashOptionString(ic.ApplicationCommandData(), "provider")
+		if provider == "" {
+			c.showRouterOAuthPicker(s, ic, false)
 		} else {
-			text, _ = out["message"].(string)
+			c.startRouterOAuthCard(s, ic, provider, false)
 		}
-		c.finishInteractionResponse(s, ic, text, true, deferred)
 		return true
 	}
 
 	if cmdName == "backup-list" {
-		deferred := c.deferInteractionResponse(s, ic, true)
-		target := "all"
-		tier := "daily"
-		for _, opt := range ic.ApplicationCommandData().Options {
-			switch opt.Name {
-			case "target":
-				if v := strings.TrimSpace(opt.StringValue()); v != "" {
-					target = v
-				}
-			case "tier":
-				if v := strings.TrimSpace(opt.StringValue()); v != "" {
-					tier = v
-				}
-			}
-		}
-		out, err := callVaultInternalAPIWithTimeout("/internal/backup/list", map[string]string{
-			"target": target,
-			"tier":   tier,
-		}, 35*time.Second)
-		var text string
-		if err != nil {
-			text = fmt.Sprintf("**Backup** · Lỗi lấy danh sách Google Drive: %s", err.Error())
-		} else {
-			msg, _ := out["message"].(string)
-			text = "**Backup** · " + msg
-		}
-		c.finishInteractionResponse(s, ic, text, true, deferred)
+		target := slashOptionString(ic.ApplicationCommandData(), "target")
+		tier := slashOptionString(ic.ApplicationCommandData(), "tier")
+		c.showBackupListCard(s, ic, target, tier, false, true)
 		return true
 	}
 
 	if cmdName == "backup-restore" {
-		target := "wavelink"
-		tier := "daily"
-		file := "latest"
-		mode := "verify_only"
-		drop := false
-		sendOTP := false
-		for _, opt := range ic.ApplicationCommandData().Options {
-			switch opt.Name {
-			case "target":
-				if v := strings.TrimSpace(opt.StringValue()); v != "" {
-					target = v
-				}
-			case "tier":
-				if v := strings.TrimSpace(opt.StringValue()); v != "" {
-					tier = v
-				}
-			case "file":
-				if v := strings.TrimSpace(opt.StringValue()); v != "" {
-					file = v
-				}
-			case "mode":
-				if v := strings.TrimSpace(opt.StringValue()); v != "" {
-					mode = v
-				}
-			case "drop":
-				drop = opt.BoolValue()
-			case "send_otp":
-				sendOTP = opt.BoolValue()
-			}
+		data := ic.ApplicationCommandData()
+		target := slashOptionString(data, "target")
+		tier := slashOptionString(data, "tier")
+		file := slashOptionString(data, "file")
+		mode := slashOptionString(data, "mode")
+		drop, _ := slashOptionBool(data, "drop")
+		sendOTP, _ := slashOptionBool(data, "send_otp")
+		if target == "" && !sendOTP {
+			c.showBackupRestoreStudio(s, ic, "wavelink", tier, mode, drop, false)
+			return true
+		}
+		if target == "" {
+			target = "wavelink"
+		}
+		if tier == "" {
+			tier = "daily"
+		}
+		if file == "" {
+			file = "latest"
+		}
+		if mode == "" {
+			mode = "verify_only"
 		}
 		if sendOTP {
-			deferred := c.deferInteractionResponse(s, ic, true)
-			out, err := callVaultInternalAPI("/internal/security/otp-request", map[string]string{
-				"purpose": "restore_backup",
-				"detail":  fmt.Sprintf("Khôi phục backup %s (tier=%s, file=%s, mode=%s)", target, tier, file, mode),
-			})
-			var text string
-			if err != nil {
-				text = fmt.Sprintf("**Bảo mật** · Lỗi gửi OTP Gmail: %s", err.Error())
-			} else {
-				msg, _ := out["message"].(string)
-				text = fmt.Sprintf("**Bảo mật** · %s\nSau khi nhận mã OTP 6 số, hãy chạy lại `/backup-restore target:%s tier:%s mode:%s` (bỏ chọn `send_otp`) để mở popup nhập OTP.", msg, target, tier, mode)
-			}
-			c.finishInteractionResponse(s, ic, text, true, deferred)
+			c.sendBackupRestoreOTPCard(s, ic, target, tier, file, mode, drop, false)
 			return true
 		}
 		cid, title, rows := buildBackupRestoreModal(target, tier, file, mode, drop)
@@ -446,8 +369,12 @@ func modalValuesMap(data discordgo.ModalSubmitInteractionData) map[string]string
 }
 
 func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
-	deferred := c.deferInteractionResponse(s, ic, true)
 	data := ic.ModalSubmitData()
+	if strings.HasPrefix(data.CustomID, "ui_modal:") {
+		c.handleUIModalSubmit(s, ic, user)
+		return
+	}
+	deferred := c.deferInteractionResponse(s, ic, true)
 	vals := modalValuesMap(data)
 
 	var (
@@ -533,7 +460,7 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 		} else if strings.HasPrefix(data.CustomID, modalBackupRestorePrefix) {
 			parts := strings.Split(strings.TrimPrefix(data.CustomID, modalBackupRestorePrefix), "|")
 			if len(parts) != 4 {
-				c.finishInteractionResponse(s, ic, "Form khôi phục backup không hợp lệ.", true, deferred)
+				c.sendInteractionCard(s, ic, uiErrorEmbed("Biểu mẫu sao lưu không hợp lệ", "Vui lòng mở lại bảng Khôi phục sao lưu."), true, deferred)
 				return
 			}
 			fileVal := strings.TrimSpace(vals["file"])
@@ -552,13 +479,13 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 				"age_private_key": vals["age_private_key"],
 			}, 140*time.Second)
 		} else {
-			c.finishInteractionResponse(s, ic, "Form xác thực không hợp lệ.", true, deferred)
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Biểu mẫu không hợp lệ", "Vui lòng mở lại từ Bảng điều khiển."), true, deferred)
 			return
 		}
 	}
 
 	if err != nil {
-		c.finishInteractionResponse(s, ic, fmt.Sprintf("Thao tác bảo mật thất bại: %s", err.Error()), true, deferred)
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Thao tác bảo mật chưa thành công", err.Error()), true, deferred, modalErrorButtons(data.CustomID))
 		return
 	}
 	if verified, _ := out["ok"].(bool); data.CustomID == modalSecVerifyPIN && verified && c.bus != nil && user != nil {
@@ -573,11 +500,125 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			logger.WarnCF("discord", "Unable to notify agent of Root PIN verification", map[string]any{"error": err.Error()})
 		}
 	}
-	msg, _ := out["message"].(string)
-	if msg == "" {
-		msg = "Đã xác nhận và lưu mã hóa thành công trên server."
+	c.finishSecurityModalSuccess(s, ic, data.CustomID, out, deferred)
+}
+
+func modalErrorButtons(customID string) discordgo.MessageComponent {
+	switch customID {
+	case modalNPUnlock:
+		return uiActionRow(uiButton("ui:modal:np-unlock", "Nhập lại mã PIN", discordgo.PrimaryButton), uiButton("ui:go:sec-otp-request", "Quên mã PIN (gửi OTP)", discordgo.SecondaryButton))
+	case modalNPSetPIN:
+		return uiActionRow(uiButton("ui:modal:np-set-pin", "Thử đặt lại PIN", discordgo.PrimaryButton))
+	case modalMemoConnect:
+		return uiActionRow(uiButton("ui:modal:memo-connect", "Thử kết nối lại", discordgo.PrimaryButton))
+	case modalWLConnect:
+		return uiActionRow(uiButton("ui:modal:wl-connect", "Thử kết nối lại", discordgo.PrimaryButton))
+	case modalRouterAddKey:
+		return uiActionRow(uiButton("ui:modal:router-add-key", "Thử thêm lại", discordgo.PrimaryButton))
+	case modalSecVerifyPIN:
+		return uiActionRow(uiButton("ui:modal:sec-verify-pin", "Nhập lại mã PIN", discordgo.PrimaryButton), uiButton("ui:go:sec-otp-request", "Quên mã PIN", discordgo.SecondaryButton))
+	case modalSecResetPIN:
+		return uiActionRow(uiButton("ui:modal:sec-reset-pin", "Nhập lại OTP & PIN", discordgo.PrimaryButton), uiButton("ui:sec:otp_send:reset_pin", "Gửi mã OTP mới", discordgo.SecondaryButton))
+	case modalSecChangePIN:
+		return uiActionRow(uiButton("ui:modal:sec-change-pin", "Nhập lại", discordgo.PrimaryButton), uiButton("ui:sec:otp_send:change_pin", "Gửi mã OTP mới", discordgo.SecondaryButton))
+	case modalBackupSetKey:
+		return uiActionRow(uiButton("ui:modal:backup-set-key", "Thử lưu lại", discordgo.PrimaryButton))
+	default:
+		if strings.HasPrefix(customID, modalBackupRestorePrefix) {
+			return uiActionRow(uiButton("ui:go:backup-restore", "Mở lại bảng Sao lưu", discordgo.PrimaryButton), uiButton("ui:modal:backup-set-key", "Lưu khóa Age", discordgo.SecondaryButton))
+		}
+		return uiActionRow(uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.SecondaryButton))
 	}
-	c.finishInteractionResponse(s, ic, msg, true, deferred)
+}
+
+func (c *DiscordChannel) finishSecurityModalSuccess(s *discordgo.Session, ic *discordgo.InteractionCreate, customID string, out map[string]any, deferred bool) {
+	msg := uiStr(out, "message")
+	if msg == "" {
+		msg = "Đã xác nhận và lưu mã hóa thành công trên máy chủ."
+	}
+
+	switch customID {
+	case modalNPSetPIN:
+		embed := uiSuccessEmbed("Đã cập nhật mã PIN Root", msg, "Mã PIN luôn được mã hóa an toàn")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:modal:np-unlock", "Mở khóa phiên 30 ngày", discordgo.PrimaryButton),
+			uiButton("ui:modal:sec-verify-pin", "Xác thực thao tác 5 phút", discordgo.SecondaryButton),
+		))
+	case modalNPUnlock:
+		embed := uiSuccessEmbed("Đã mở khóa quyền quản trị Root", msg, "Phiên có hiệu lực trong 30 ngày")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:go:np-status", "Tổng quan NodePilot", discordgo.PrimaryButton),
+			uiButton("ui:go:vps-start", "Khởi động dịch vụ", discordgo.SecondaryButton),
+			uiButton("ui:go:np-lock", "Khóa phiên ngay", discordgo.DangerButton),
+		))
+	case modalMemoConnect:
+		if uiStr(out, "stage") == "need_link_confirm" && uiStr(out, "link_url") != "" {
+			embed := uiEmbed("🔗 Xác nhận liên kết MemoStack", msg, uiColorPrimary, nil, "Liên kết riêng tư có hiệu lực trong 10 phút")
+			c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+				uiLinkButton("Xác nhận kết nối MemoStack", uiStr(out, "link_url")),
+				uiButton("ui:memo:accounts", "Xem tài khoản đã nối", discordgo.SecondaryButton),
+			))
+			return
+		}
+		embed := uiSuccessEmbed("Đã kết nối tài khoản MemoStack", msg, "Sẵn sàng đồng bộ ghi chú")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:memo:list", "Xem ghi chú gần đây", discordgo.PrimaryButton),
+			uiButton("ui:modal:memo-add", "Tạo ghi chú mới", discordgo.SuccessButton),
+			uiLinkButton("Mở MemoStack", memoStackWebURL),
+		))
+	case modalWLConnect:
+		embed := uiSuccessEmbed("Đã kết nối tài khoản WaveLink", msg, "Sẵn sàng nhập và phát âm thanh")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:media:wl:stats", "Xem thống kê WaveLink", discordgo.PrimaryButton),
+			uiButton("ui:modal:wl-import", "Nhập bài từ YouTube", discordgo.SuccessButton),
+			uiLinkButton("Mở WaveLink", wavelinkWebURL),
+		))
+	case modalRouterAddKey:
+		embed := uiSuccessEmbed("Đã thêm API Key vào 9Router", msg, "API Key đã được lưu mã hóa trên máy chủ")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:work:quota", "Xem hạn mức AI", discordgo.PrimaryButton),
+			uiButton("ui:modal:router-add-key", "Thêm API Key khác", discordgo.SecondaryButton),
+			uiLinkButton("Mở bảng 9Router", nineRouterWebURL),
+		))
+	case modalSecVerifyPIN:
+		embed := uiSuccessEmbed("Đã xác thực mã PIN bảo mật", msg, "Mở khóa thao tác nhạy cảm trong 5 phút")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:infra:vitals:all", "Kiểm tra máy chủ", discordgo.PrimaryButton),
+			uiButton("ui:go:vps-restart", "Khởi động lại dịch vụ", discordgo.SecondaryButton),
+		))
+	case modalSecResetPIN, modalSecChangePIN:
+		embed := uiSuccessEmbed("Đã cập nhật mã PIN Root", msg, "Xác thực 2 lớp hoàn tất")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:modal:np-unlock", "Mở khóa phiên 30 ngày", discordgo.PrimaryButton),
+		))
+	case modalBackupSetKey:
+		embed := uiSuccessEmbed("Đã lưu khóa giải mã sao lưu", msg, "Khóa Age đã được mã hóa trong Vault")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:go:backup-list", "Xem bản sao lưu", discordgo.PrimaryButton),
+			uiButton("ui:go:backup-restore", "Kiểm tra / Khôi phục", discordgo.SecondaryButton),
+		))
+	default:
+		if strings.HasPrefix(customID, modalGooglePasteCodePrefix) {
+			embed := uiSuccessEmbed("Đã kết nối Google thành công", msg, "Gmail · Lịch Google · YouTube đã sẵn sàng")
+			c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+				uiButton("ui:go:yt-watch", "Theo dõi nguồn YouTube", discordgo.PrimaryButton),
+				uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.SecondaryButton),
+			))
+			return
+		}
+		if strings.HasPrefix(customID, modalBackupRestorePrefix) {
+			embed := uiSuccessEmbed("Hoàn tất tác vụ sao lưu", msg, "Kết quả từ Google Drive")
+			c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+				uiButton("ui:go:backup-list", "Danh sách sao lưu", discordgo.PrimaryButton),
+				uiButton("ui:infra:vitals:all", "Kiểm tra máy chủ", discordgo.SecondaryButton),
+			))
+			return
+		}
+		embed := uiSuccessEmbed("Hoàn tất thao tác", msg, "")
+		c.sendInteractionCard(s, ic, embed, true, deferred, uiActionRow(
+			uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.SecondaryButton),
+		))
+	}
 }
 
 func (c *DiscordChannel) deferInteractionResponse(s *discordgo.Session, ic *discordgo.InteractionCreate, ephemeral bool) bool {
@@ -797,6 +838,10 @@ func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *di
 	switch {
 	case strings.HasPrefix(cid, commandButtonPrefix):
 		c.handleCommandButton(s, ic, user, strings.TrimPrefix(cid, commandButtonPrefix))
+	case strings.HasPrefix(cid, "ui:"):
+		c.handleUIComponent(s, ic, user)
+	case strings.HasPrefix(cid, "yt-watch:"):
+		c.handleYouTubeWatchComponent(s, ic)
 	case cid == btnGoogleCustomClient:
 		customID, title, rows, ok := fxzModalSpec("google-custom-client")
 		if ok {
@@ -819,6 +864,7 @@ func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *di
 			c.respondModal(s, ic, modalGooglePasteCodePrefix+sid, title, rows)
 		}
 	default:
-		c.respondInteractionText(s, ic, "Thao tác nút bấm không hợp lệ hoặc đã cũ.", true)
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Thao tác đã cũ", "Nút bấm này không còn hiệu lực. Hãy mở lại Bảng điều khiển."), true, false,
+			uiActionRow(uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.PrimaryButton)))
 	}
 }

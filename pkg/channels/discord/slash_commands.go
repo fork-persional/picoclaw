@@ -100,336 +100,350 @@ func (p *discordChannelPolicy) allowedChannelsHint(cmd string) string {
 
 func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 	return []*discordgo.ApplicationCommand{
-		{Name: "check-server", Description: "Kiểm tra toàn diện CPU, RAM, Swap, Disk, systemd & Docker"},
-		{Name: "ram", Description: "Xem nhanh RAM, Swap, CPU Load và dung lượng ổ /"},
-		{Name: "services", Description: "Xem trạng thái các dịch vụ systemd trên homeserver"},
-		{Name: "docker", Description: "Xem trạng thái các Docker containers đang chạy"},
-		{Name: "tunnels", Description: "Lấy danh sách URL Cloudflare Quick Tunnels mới nhất"},
-		{Name: "daily-report", Description: "Xuất ngay báo cáo tổng hợp hôm nay (thời tiết, Jira, Lark, server)"},
-		{Name: "morning", Description: "Xuất bản tin buổi sáng (thời tiết Thủ Đức & Q1, bảng Jira/Lark)"},
-		{Name: "evening", Description: "Xuất bản tin tổng kết cuối ngày"},
+		{Name: "check-server", Description: "Kiểm tra tổng quan máy chủ (CPU, RAM, Ổ đĩa, Dịch vụ & Docker)"},
+		{Name: "ram", Description: "Xem nhanh tình trạng RAM, CPU, Swap và dung lượng ổ đĩa"},
+		{Name: "services", Description: "Xem trạng thái các dịch vụ đang chạy trên máy chủ"},
+		{Name: "docker", Description: "Xem trạng thái các ứng dụng Docker đang hoạt động"},
+		{Name: "tunnels", Description: "Mở nhanh danh sách đường dẫn truy cập các ứng dụng"},
+		{Name: "daily-report", Description: "Xem báo cáo tổng hợp hôm nay (thời tiết, công việc, lịch học)"},
+		{Name: "morning", Description: "Xem bản tin buổi sáng kèm nút chuyển nhanh các mục"},
+		{Name: "evening", Description: "Xem bản tin tổng kết cuối ngày"},
 		{
 			Name:        "weather",
-			Description: "Xem thời tiết hôm nay (mặc định Thủ Đức & Quận 1, TP.HCM)",
+			Description: "Xem dự báo thời tiết hôm nay và ngày mai",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "locations",
-					Description: "Khu vực tùy chọn (vd: Thủ Đức, Quận 1)",
+					Description: "Khu vực muốn xem (bỏ trống để dùng mặc định)",
 					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "jira",
-			Description: "Xem bảng công việc Jira hiện tại của bạn",
+			Description: "Xem bảng công việc Jira kèm nút lọc và xem chi tiết",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "filter",
-					Description: "Bộ lọc trạng thái (active, todo, in_progress, all)",
+					Description: "Lọc theo trạng thái công việc",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "Đang xử lý (active)", Value: "active"},
-						{Name: "Cần làm (todo)", Value: "todo"},
-						{Name: "Đang làm (in_progress)", Value: "in_progress"},
-						{Name: "Tất cả (all)", Value: "all"},
+						{Name: "Đang xử lý", Value: "active"},
+						{Name: "Cần làm", Value: "todo"},
+						{Name: "Đang thực hiện", Value: "in_progress"},
+						{Name: "Tất cả", Value: "all"},
 					},
 				},
 			},
 		},
 		{
 			Name:        "lark",
-			Description: "Xem bảng lịch học trên Lark Base (Học kỳ IV)",
+			Description: "Xem lịch học trên Lark Base kèm nút chuyển ngày",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "date",
-					Description: "Ngày bắt đầu YYYY-MM-DD (mặc định hôm nay)",
+					Description: "Ngày bắt đầu YYYY-MM-DD (bỏ trống là hôm nay)",
 					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Name:        "days",
-					Description: "Số ngày cần xem (1-7, mặc định 1)",
+					Description: "Số ngày cần xem (1-7, mặc định hôm nay)",
 					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "watch-repo",
-			Description: "Thêm repo GitHub vào danh sách tự động theo dõi PR & commit mới",
+			Description: "Thêm kho mã nguồn GitHub vào danh sách tự động theo dõi",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "repo",
-					Description: "Link GitHub hoặc owner/repo (vd: TranDucAnh3103/fxz-harness)",
-					Required:    true,
+					Description: "Link GitHub hoặc tên kho (bỏ trống để nhập qua biểu mẫu)",
+					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "unwatch-repo",
-			Description: "Xóa repo GitHub khỏi danh sách theo dõi PR",
+			Description: "Chọn kho mã nguồn GitHub cần ngừng theo dõi",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "repo",
-					Description: "Link GitHub hoặc owner/repo",
-					Required:    true,
+					Description: "Bỏ trống để chọn trực tiếp từ danh sách",
+					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "watch-pr",
-			Description: "Theo dõi riêng một Pull Request cụ thể trên GitHub",
+			Description: "Theo dõi một Pull Request cụ thể trên GitHub",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "repo",
-					Description: "Link GitHub hoặc owner/repo",
-					Required:    true,
+					Description: "Link PR hoặc tên kho (bỏ trống để nhập qua biểu mẫu)",
+					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Name:        "number",
-					Description: "Số thứ tự PR",
-					Required:    true,
+					Description: "Số thứ tự Pull Request",
+					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "unwatch-pr",
-			Description: "Bỏ theo dõi một Pull Request cụ thể",
+			Description: "Chọn Pull Request cần ngừng theo dõi",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "repo",
-					Description: "Link GitHub hoặc owner/repo",
-					Required:    true,
+					Description: "Bỏ trống để chọn trực tiếp từ danh sách",
+					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Name:        "number",
-					Description: "Số thứ tự PR",
-					Required:    true,
+					Description: "Số thứ tự Pull Request",
+					Required:    false,
 				},
 			},
 		},
-		{Name: "list-watch", Description: "Xem danh sách repo, PR đang theo dõi và lượt thông báo hôm nay"},
+		{Name: "list-watch", Description: "Quản lý danh sách kho và Pull Request đang theo dõi"},
 		{
 			Name:        "pr-review",
-			Description: "Xem thông tin trạng thái, nhánh & commit của 1 PR (chỉ thông báo, không review code)",
+			Description: "Xem nhanh trạng thái, nhánh và thay đổi của Pull Request",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "repo",
-					Description: "Link GitHub hoặc owner/repo",
-					Required:    true,
+					Description: "Bỏ trống để chọn từ danh sách hoặc nhập link",
+					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Name:        "number",
-					Description: "Số thứ tự PR",
-					Required:    true,
+					Description: "Số thứ tự Pull Request",
+					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "pr-limit",
-			Description: "Đặt giới hạn số lần thông báo mỗi ngày cho 1 PR (mặc định 5)",
+			Description: "Chọn giới hạn số lần thông báo mỗi ngày cho từng Pull Request",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Name:        "limit",
-					Description: "Giới hạn mỗi ngày (1-20)",
-					Required:    true,
+					Description: "Giới hạn mỗi ngày (bỏ trống để bấm chọn nhanh)",
+					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "save-note",
-			Description: "Lưu thông tin, lịch bổ sung hoặc ghi chú từ Discord vào SQLite",
+			Description: "Lưu nhanh ghi chú hoặc quy tắc vào hệ thống qua biểu mẫu",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "category",
-					Description: "Nhóm (study, repo, rule, general)",
-					Required:    true,
+					Description: "Nhóm ghi chú (bỏ trống để chọn trên giao diện)",
+					Required:    false,
+					Choices: []*discordgo.ApplicationCommandOptionChoice{
+						{Name: "Học tập", Value: "study"},
+						{Name: "Kho mã nguồn", Value: "repo"},
+						{Name: "Quy tắc", Value: "rule"},
+						{Name: "Ghi chú chung", Value: "general"},
+					},
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "title",
 					Description: "Tiêu đề ngắn",
-					Required:    true,
+					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "content",
 					Description: "Nội dung chi tiết",
-					Required:    true,
+					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "notes",
-			Description: "Tra cứu các thông tin, ghi chú đã lưu trong SQLite",
+			Description: "Xem và lọc các ghi chú hệ thống đã lưu",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "query",
-					Description: "Từ khóa hoặc nhóm cần tìm",
+					Description: "Từ khóa cần tìm (bỏ trống để xem tất cả)",
 					Required:    false,
 				},
 			},
 		},
 		{
 			Name:        "set-weather",
-			Description: "Cập nhật danh sách khu vực xem thời tiết hằng ngày vào SQLite",
+			Description: "Chọn hoặc nhập khu vực xem thời tiết mặc định",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "locations",
-					Description: "Danh sách khu vực cách nhau bởi dấu phẩy (vd: Thủ Đức, Quận 1)",
-					Required:    true,
-				},
-			},
-		},
-		{
-			Name:        "memory",
-			Description: "Xem những thói quen, mục tiêu và ngữ cảnh FXZ harness đã tự học về bạn",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionString,
-					Name:        "category",
-					Description: "Lọc theo nhóm (work, study, tech, habit, goal, preference)",
+					Description: "Bỏ trống để chọn nhanh trên giao diện",
 					Required:    false,
 				},
 			},
 		},
 		{
+			Name:        "memory",
+			Description: "Xem và quản lý những thói quen trợ lý đã ghi nhớ về bạn",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "category",
+					Description: "Lọc theo nhóm trí nhớ",
+					Required:    false,
+					Choices: []*discordgo.ApplicationCommandOptionChoice{
+						{Name: "Công việc", Value: "work"},
+						{Name: "Học tập", Value: "study"},
+						{Name: "Kỹ thuật", Value: "tech"},
+						{Name: "Thói quen", Value: "habit"},
+						{Name: "Mục tiêu", Value: "goal"},
+						{Name: "Sở thích", Value: "preference"},
+					},
+				},
+			},
+		},
+		{
 			Name:        "forget",
-			Description: "Xóa một mục trí nhớ tự học theo ID nếu bot hiểu sai hoặc lỗi thời",
+			Description: "Chọn mục trí nhớ muốn trợ lý quên đi từ danh sách",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Name:        "id",
-					Description: "Mã số (#ID) mục trí nhớ cần xóa",
-					Required:    true,
+					Description: "Bỏ trống để chọn theo tên nội dung",
+					Required:    false,
 				},
 			},
 		},
-		{Name: "reflect", Description: "Đúc kết ngay những gì FXZ harness học được về bạn gần đây"},
-		{Name: "np-set-pin", Description: "Đặt hoặc đổi mã PIN Root 6 số qua popup ẩn để bảo vệ quyền VPS"},
-		{Name: "np-unlock", Description: "Mở khóa quyền Root NodePilot (phiên 30 ngày) qua popup ẩn"},
-		{Name: "np-lock", Description: "Khóa ngay phiên Root NodePilot đang mở"},
-		{Name: "np-status", Description: "Xem tổng quan NodePilot, systemd, Docker containers, images & tunnel URLs"},
-		{Name: "np-metrics", Description: "Xem lịch sử CPU/RAM/Disk do NodePilot thu thập"},
-		{Name: "np-audit", Description: "Xem nhật ký audit NodePilot và lịch sử sự cố / boot VPS"},
+		{Name: "reflect", Description: "Đúc kết những thói quen và mục tiêu gần đây của bạn"},
+		{Name: "np-set-pin", Description: "Đặt hoặc đổi mã PIN Root 6 số qua biểu mẫu ẩn"},
+		{Name: "np-unlock", Description: "Mở khóa quyền quản trị Root (30 ngày) qua biểu mẫu ẩn"},
+		{Name: "np-lock", Description: "Khóa ngay phiên quyền quản trị Root đang mở"},
+		{Name: "np-status", Description: "Xem bảng tổng quan NodePilot, dịch vụ và Docker"},
+		{Name: "np-metrics", Description: "Xem lịch sử tải CPU, RAM và ổ đĩa từ NodePilot"},
+		{Name: "np-audit", Description: "Xem nhật ký vận hành và sự cố hệ thống"},
 		{
 			Name:        "np-logs",
-			Description: "Xem log gần nhất của một service systemd hoặc Docker container",
+			Description: "Chọn dịch vụ hoặc ứng dụng để xem nhật ký hoạt động",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "target", Description: "Tên service hoặc container (vd: wavelink-backend, memostack-api, hscc-api)", Required: true},
-				{Type: discordgo.ApplicationCommandOptionInteger, Name: "lines", Description: "Số dòng log (10-100)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "target", Description: "Bỏ trống để chọn trực tiếp từ danh sách", Required: false},
+				{Type: discordgo.ApplicationCommandOptionInteger, Name: "lines", Description: "Số dòng hiển thị (10-100)", Required: false},
 			},
 		},
 		{
 			Name:        "vps-start",
-			Description: "Khởi động một stack hoặc toàn bộ dịch vụ VPS sau mất điện (cần mở PIN Root)",
+			Description: "Chọn hệ thống cần khởi động trên máy chủ",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "stack", Description: "memostack, wavelink, nodepilot, tunnels hoặc all", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "pin", Description: "PIN 6 số (bỏ trống nếu đã mở phiên 30 ngày)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "stack", Description: "Bỏ trống để chọn từ danh sách", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "pin", Description: "Tùy chọn (khuyên mở khóa qua nút ẩn)", Required: false},
 			},
 		},
 		{
 			Name:        "vps-restart",
-			Description: "Khởi động lại một stack hoặc service cụ thể trên VPS (cần mở PIN Root)",
+			Description: "Chọn hệ thống hoặc dịch vụ cần khởi động lại",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "target", Description: "memostack, wavelink, nodepilot, tunnels hoặc tên service/container", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "pin", Description: "PIN 6 số (bỏ trống nếu đã mở phiên 30 ngày)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "target", Description: "Bỏ trống để chọn từ danh sách", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "pin", Description: "Tùy chọn (khuyên mở khóa qua nút ẩn)", Required: false},
 			},
 		},
-		{Name: "vps-boot-history", Description: "Xem lịch sử khởi động lại VPS, lỗi phát hiện & link tunnel các lần boot"},
-		{Name: "quota", Description: "Kiểm tra % quota còn lại của 9Router (Antigravity, gemini-4-hydrogen...)"},
-		{Name: "yt-my-playlists", Description: "Liệt kê playlist cá nhân (công khai & riêng tư) từ tài khoản YouTube đã nối"},
+		{Name: "vps-boot-history", Description: "Xem lịch sử các lần máy chủ khởi động lại"},
+		{Name: "quota", Description: "Xem hạn mức còn lại của các tài khoản AI trên 9Router"},
+		{Name: "yt-my-playlists", Description: "Duyệt danh sách phát YouTube của bạn và bấm chọn theo dõi"},
 		{
 			Name:        "yt-watch",
-			Description: "Theo dõi một playlist YouTube để tự động import video mới vào WaveLink",
+			Description: "Chọn tài khoản và nguồn YouTube để đồng bộ vào WaveLink",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "playlist", Description: "Link playlist YouTube hoặc Playlist ID (PL...)", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "title", Description: "Tên gợi nhớ cho playlist", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "playlist", Description: "Bỏ trống để chọn trực tiếp từ danh sách", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "title", Description: "Tên gợi nhớ tùy chọn", Required: false},
 			},
 		},
 		{
 			Name:        "yt-unwatch",
-			Description: "Ngừng theo dõi một playlist YouTube",
+			Description: "Chọn nguồn YouTube muốn ngừng theo dõi từ danh sách",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "playlist", Description: "Link hoặc ID playlist YouTube", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "playlist", Description: "Bỏ trống để chọn trực tiếp theo tên", Required: false},
 			},
 		},
-		{Name: "yt-list", Description: "Xem các playlist YouTube đang theo dõi và video mới import vào WaveLink"},
-		{Name: "yt-sync", Description: "Quét và import ngay video mới từ các playlist YouTube đang theo dõi"},
-		{Name: "wl-connect", Description: "Kết nối/cập nhật tài khoản WaveLink (lưu mã hóa trên server)"},
+		{Name: "yt-list", Description: "Quản lý các nguồn YouTube đang theo dõi và lịch sử đồng bộ"},
+		{Name: "yt-sync", Description: "Quét và đồng bộ ngay các video mới vào WaveLink"},
+		{Name: "wl-connect", Description: "Kết nối hoặc cập nhật tài khoản WaveLink qua biểu mẫu ẩn"},
 		{
 			Name:        "wl-import",
-			Description: "Import nhanh 1 video YouTube bất kỳ vào WaveLink Audio App",
+			Description: "Nhập nhanh một video YouTube vào thư viện WaveLink",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "url", Description: "Link video YouTube", Required: true},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "url", Description: "Bỏ trống để dán link qua biểu mẫu", Required: false},
 			},
 		},
 		{
 			Name:        "wl-list",
-			Description: "Tìm hoặc liệt kê danh sách audio đang có trên WaveLink",
+			Description: "Duyệt hoặc tìm kiếm bài hát trong thư viện WaveLink",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "search", Description: "Từ khóa tên audio", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "search", Description: "Từ khóa tên bài hoặc tác giả", Required: false},
 			},
 		},
-		{Name: "wl-stats", Description: "Xem thống kê thư viện WaveLink Audio App"},
-		{Name: "memo-connect", Description: "Thêm/cập nhật tài khoản MemoStack qua popup ẩn (hỗ trợ nhiều tài khoản)"},
-		{Name: "memo-accounts", Description: "Xem danh sách các tài khoản MemoStack đã kết nối"},
+		{Name: "wl-stats", Description: "Xem thống kê thư viện âm thanh WaveLink"},
+		{Name: "memo-connect", Description: "Kết nối tài khoản MemoStack qua biểu mẫu ẩn"},
+		{Name: "memo-accounts", Description: "Xem và chuyển đổi các tài khoản MemoStack đã kết nối"},
 		{
 			Name:        "memo-search",
-			Description: "Tìm kiếm ghi chú trong MemoStack (dữ liệu nhạy cảm tự động ẩn)",
+			Description: "Tìm kiếm ghi chú trong MemoStack (tự động che thông tin nhạy cảm)",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "query", Description: "Từ khóa hoặc nội dung cần tìm", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "query", Description: "Bỏ trống để nhập từ khóa qua biểu mẫu", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Tài khoản MemoStack (tùy chọn)", Required: false},
 			},
 		},
 		{
 			Name:        "memo-list",
-			Description: "Liệt kê các ghi chú gần đây trên MemoStack",
+			Description: "Xem danh sách ghi chú gần đây và bấm chọn đọc trên MemoStack",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "tag", Description: "Lọc theo tag", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Tài khoản MemoStack (tùy chọn)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "tag", Description: "Lọc theo nhãn", Required: false},
 			},
 		},
 		{
 			Name:        "memo-read",
-			Description: "Đọc chi tiết 1 ghi chú MemoStack (tự che mật khẩu + kèm link web)",
+			Description: "Chọn ghi chú MemoStack để đọc chi tiết, sửa hoặc xóa",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "id", Description: "ID ghi chú MemoStack", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "id", Description: "Tên ghi chú cần đọc (bỏ trống để chọn từ danh sách)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Tài khoản MemoStack (tùy chọn)", Required: false},
 			},
 		},
 		{
 			Name:        "memo-add",
-			Description: "Tạo ghi chú mới trực tiếp vào MemoStack từ Discord",
+			Description: "Tạo ghi chú mới vào MemoStack qua biểu mẫu nhiều dòng",
 			Options: []*discordgo.ApplicationCommandOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "title", Description: "Tiêu đề ghi chú", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "content", Description: "Nội dung ghi chú", Required: true},
-				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Alias tài khoản MemoStack (tùy chọn)", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "title", Description: "Bỏ trống để nhập qua biểu mẫu", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "content", Description: "Bỏ trống để nhập qua biểu mẫu", Required: false},
+				{Type: discordgo.ApplicationCommandOptionString, Name: "account", Description: "Tài khoản MemoStack (tùy chọn)", Required: false},
 			},
 		},
 		{
 			Name:        "router-oauth",
-			Description: "Thêm nhà cung cấp OAuth vào 9Router-Go (antigravity, claude, codex, gemini-cli, github, kiro...)",
+			Description: "Chọn nhà cung cấp AI để kết nối vào 9Router bằng OAuth",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "provider",
-					Description: "Chọn hoặc gõ tên nhà cung cấp OAuth",
-					Required:    true,
+					Description: "Bỏ trống để chọn trực tiếp trên giao diện",
+					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
 						{Name: "Antigravity (Google AI)", Value: "antigravity"},
 						{Name: "Gemini CLI (Google)", Value: "gemini-cli"},
@@ -445,32 +459,32 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 				},
 			},
 		},
-		{Name: "router-add-key", Description: "Popup ẩn thêm API Key (Groq, OpenRouter, Gemini, OpenAI...) vào 9Router-Go"},
-		{Name: "google-connect", Description: "Kết nối Google (Gmail, Calendar & YouTube) qua OAuth 2.0 (chống tràn 100 token)"},
-		{Name: "sec-verify-pin", Description: "Popup ẩn xác thực mã PIN Root 6 số (mở khóa 5 phút thao tác tắt/xóa VPS)"},
+		{Name: "router-add-key", Description: "Thêm API Key nhà cung cấp AI qua biểu mẫu bảo mật"},
+		{Name: "google-connect", Description: "Kết nối Google (Gmail, Lịch & YouTube) với thẻ 1 chạm"},
+		{Name: "sec-verify-pin", Description: "Xác thực mã PIN bảo mật (mở khóa 5 phút) qua biểu mẫu ẩn"},
 		{
 			Name:        "sec-otp-request",
-			Description: "Gửi mã OTP 6 số về Gmail liên kết (quên PIN, đổi PIN hoặc đổi mật khẩu)",
+			Description: "Gửi mã xác nhận OTP 6 số về Gmail liên kết",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "purpose",
-					Description: "Mục đích gửi OTP",
+					Description: "Bỏ trống để chọn mục đích trên giao diện",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "Quên PIN Root (reset_pin)", Value: "reset_pin"},
-						{Name: "Đổi PIN Root (change_pin)", Value: "change_pin"},
-						{Name: "Đổi mật khẩu (change_password)", Value: "change_password"},
-						{Name: "Khôi phục Backup (restore_backup)", Value: "restore_backup"},
+						{Name: "Khôi phục mã PIN Root", Value: "reset_pin"},
+						{Name: "Đổi mã PIN Root 2 lớp", Value: "change_pin"},
+						{Name: "Đổi mật khẩu tài khoản", Value: "change_password"},
+						{Name: "Khôi phục bản sao lưu", Value: "restore_backup"},
 					},
 				},
 			},
 		},
-		{Name: "sec-reset-pin", Description: "Popup ẩn khôi phục mã PIN Root bằng OTP Gmail"},
-		{Name: "sec-change-pin", Description: "Popup ẩn đổi mã PIN Root 2 lớp (PIN cũ + OTP Gmail)"},
+		{Name: "sec-reset-pin", Description: "Khôi phục mã PIN Root bằng OTP Gmail qua biểu mẫu ẩn"},
+		{Name: "sec-change-pin", Description: "Đổi mã PIN Root 2 lớp qua biểu mẫu ẩn"},
 		{
 			Name:        "backup-list",
-			Description: "Liệt kê nhanh các bản backup mã hóa trên Google Drive (WaveLink, MemoStack, Infra)",
+			Description: "Xem danh sách bản sao lưu mã hóa trên Google Drive",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
@@ -478,86 +492,86 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 					Description: "Hệ thống cần xem",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "Tất cả (all)", Value: "all"},
-						{Name: "WaveLink MySQL (wavelink)", Value: "wavelink"},
-						{Name: "MemoStack MongoDB (memostack)", Value: "memostack"},
-						{Name: "Homeserver Infra (infra)", Value: "infra"},
+						{Name: "Tất cả hệ thống", Value: "all"},
+						{Name: "WaveLink (Âm thanh)", Value: "wavelink"},
+						{Name: "MemoStack (Ghi chú)", Value: "memostack"},
+						{Name: "Hạ tầng máy chủ", Value: "infra"},
 					},
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "tier",
-					Description: "Nhóm lưu trữ GFS",
+					Description: "Chu kỳ lưu trữ",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "Hằng ngày (daily)", Value: "daily"},
-						{Name: "Hằng tuần (weekly)", Value: "weekly"},
-						{Name: "Hằng tháng (monthly)", Value: "monthly"},
+						{Name: "Hằng ngày", Value: "daily"},
+						{Name: "Hằng tuần", Value: "weekly"},
+						{Name: "Hằng tháng", Value: "monthly"},
 					},
 				},
 			},
 		},
-		{Name: "backup-set-key", Description: "Popup ẩn lưu khóa giải mã Age vào Vault (cần PIN Root 6 số)"},
+		{Name: "backup-set-key", Description: "Lưu khóa giải mã sao lưu Age an toàn vào Vault"},
 		{
 			Name:        "backup-restore",
-			Description: "Khôi phục / kiểm tra Backup từ Google Drive qua popup ẩn (bắt buộc OTP Gmail)",
+			Description: "Mở bảng khôi phục hoặc kiểm tra bản sao lưu Google Drive",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "target",
-					Description: "Chọn hệ thống cần khôi phục hoặc kiểm tra",
-					Required:    true,
+					Description: "Bỏ trống để chọn trên giao diện",
+					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "WaveLink MySQL (wavelink)", Value: "wavelink"},
-						{Name: "MemoStack MongoDB (memostack)", Value: "memostack"},
-						{Name: "Homeserver Infra (infra)", Value: "infra"},
+						{Name: "WaveLink (Âm thanh)", Value: "wavelink"},
+						{Name: "MemoStack (Ghi chú)", Value: "memostack"},
+						{Name: "Hạ tầng máy chủ", Value: "infra"},
 					},
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "tier",
-					Description: "Nhóm lưu trữ trên Google Drive (mặc định: daily)",
+					Description: "Chu kỳ lưu trữ",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "Hằng ngày (daily)", Value: "daily"},
-						{Name: "Hằng tuần (weekly)", Value: "weekly"},
-						{Name: "Hằng tháng (monthly)", Value: "monthly"},
+						{Name: "Hằng ngày", Value: "daily"},
+						{Name: "Hằng tuần", Value: "weekly"},
+						{Name: "Hằng tháng", Value: "monthly"},
 					},
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "file",
-					Description: "latest hoặc tên file cụ thể trên Drive",
+					Description: "Bản sao lưu cụ thể (mặc định mới nhất)",
 					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "mode",
-					Description: "Chế độ khôi phục thật hay chỉ kiểm tra giải mã an toàn",
+					Description: "Chế độ kiểm tra an toàn hoặc khôi phục thật",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
-						{Name: "Khôi phục dữ liệu thật (restore)", Value: "restore"},
-						{Name: "Chỉ kiểm tra giải mã an toàn (verify_only)", Value: "verify_only"},
+						{Name: "Khôi phục dữ liệu thật", Value: "restore"},
+						{Name: "Chỉ kiểm tra giải mã an toàn", Value: "verify_only"},
 					},
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionBoolean,
 					Name:        "drop",
-					Description: "Chỉ MemoStack: xóa collection cũ trước khi nạp (--drop)",
+					Description: "Chỉ MemoStack: dọn dữ liệu cũ trước khi nạp",
 					Required:    false,
 				},
 				{
 					Type:        discordgo.ApplicationCommandOptionBoolean,
 					Name:        "send_otp",
-					Description: "Chọn True để gửi mã OTP 6 số về Gmail trước rồi chạy lại để nhập",
+					Description: "Gửi mã OTP 6 số về Gmail trước",
 					Required:    false,
 				},
 			},
 		},
-		{Name: "vc-join", Description: "Gọi JARVIS vào kênh Voice bạn đang ngồi để nói chuyện trực tiếp"},
-		{Name: "vc-leave", Description: "Cho JARVIS rời khỏi kênh Voice hiện tại"},
-		{Name: "clear-chat", Description: "Xóa ngữ cảnh hội thoại hiện tại của FXZ harness về lúc ban đầu"},
-		{Name: "fxz", Description: "Xem danh sách toàn bộ lệnh nhanh và phân quyền theo từng kênh"},
+		{Name: "vc-join", Description: "Mời JARVIS vào phòng thoại bạn đang tham gia"},
+		{Name: "vc-leave", Description: "Cho JARVIS rời khỏi phòng thoại hiện tại"},
+		{Name: "clear-chat", Description: "Làm mới cuộc trò chuyện của kênh hiện tại"},
+		{Name: "fxz", Description: "Mở Bảng điều khiển trung tâm với toàn bộ nút chọn nhanh"},
 	}
 }
 
@@ -578,6 +592,33 @@ func (c *DiscordChannel) registerGuildSlashCommands(appID string) {
 		"guild_id": c.policy.GuildID,
 		"count":    len(registered),
 	})
+}
+
+func slashOptionString(data discordgo.ApplicationCommandInteractionData, name string) string {
+	for _, opt := range data.Options {
+		if opt.Name == name && opt.Type == discordgo.ApplicationCommandOptionString {
+			return strings.TrimSpace(opt.StringValue())
+		}
+	}
+	return ""
+}
+
+func slashOptionInt(data discordgo.ApplicationCommandInteractionData, name string) (int, bool) {
+	for _, opt := range data.Options {
+		if opt.Name == name && opt.Type == discordgo.ApplicationCommandOptionInteger {
+			return int(opt.IntValue()), true
+		}
+	}
+	return 0, false
+}
+
+func slashOptionBool(data discordgo.ApplicationCommandInteractionData, name string) (bool, bool) {
+	for _, opt := range data.Options {
+		if opt.Name == name && opt.Type == discordgo.ApplicationCommandOptionBoolean {
+			return opt.BoolValue(), true
+		}
+	}
+	return false, false
 }
 
 func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate) {
@@ -612,7 +653,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		DisplayName: displayName,
 	}
 	if !c.IsAllowedSender(sender) {
-		c.respondInteractionText(s, ic, "Bạn không có quyền sử dụng lệnh trên bot này.", true)
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Không có quyền truy cập", "Bạn không có quyền sử dụng trợ lý này."), true, false)
 		return
 	}
 
@@ -629,9 +670,255 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	cmdName := strings.ToLower(strings.TrimSpace(data.Name))
 
 	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, cmdName) {
-		msg := fmt.Sprintf("Lệnh `/%s` không được phép dùng ở kênh này. Vui lòng chạy tại: %s",
-			cmdName, c.policy.allowedChannelsHint(cmdName))
-		c.respondInteractionText(s, ic, msg, true)
+		embed, rows := buildWrongChannelEmbed(cmdName, c.policy.allowedChannelsHint(cmdName))
+		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		return
+	}
+
+	// Route every single Discord command through real interactive UI!
+	switch cmdName {
+	case "fxz":
+		embed, rows := buildControlHubCard("infra")
+		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		return
+	case "clear-chat":
+		c.sendClearChatCard(s, ic, user, false)
+		return
+	case "vc-join", "vc-leave":
+		c.handleVoiceSlashCommand(s, ic, user, cmdName)
+		return
+
+	// --- Infrastructure & NodePilot ---
+	case "check-server":
+		c.showServerVitalsCard(s, ic, "all", false, false)
+		return
+	case "ram":
+		c.showServerVitalsCard(s, ic, "ram", false, false)
+		return
+	case "services":
+		c.showServerVitalsCard(s, ic, "services", false, false)
+		return
+	case "docker":
+		c.showServerVitalsCard(s, ic, "docker", false, false)
+		return
+	case "tunnels":
+		c.showTunnelsCard(s, ic, false, false)
+		return
+	case "np-status":
+		c.showNPStatusCard(s, ic, false, false)
+		return
+	case "np-metrics":
+		c.showNPMetricsCard(s, ic, false, false)
+		return
+	case "np-audit":
+		c.showNPAuditCard(s, ic, false, false)
+		return
+	case "vps-boot-history":
+		c.showBootHistoryCard(s, ic, false, false)
+		return
+	case "np-logs":
+		target := slashOptionString(data, "target")
+		lines, _ := slashOptionInt(data, "lines")
+		c.showNPLogsView(s, ic, target, lines, false, false)
+		return
+	case "vps-start":
+		stack := slashOptionString(data, "stack")
+		if stack == "" {
+			c.showVPSControlPicker(s, ic, "start", false, false)
+		} else {
+			c.runVPSControlCard(s, ic, user, "start", stack, false)
+		}
+		return
+	case "vps-restart":
+		target := slashOptionString(data, "target")
+		if target == "" {
+			c.showVPSControlPicker(s, ic, "restart", false, false)
+		} else {
+			c.runVPSControlCard(s, ic, user, "restart", target, false)
+		}
+		return
+
+	// --- YouTube & WaveLink ---
+	case "yt-watch", "yt-my-playlists":
+		c.handleYouTubeWatchSlash(s, ic, data)
+		return
+	case "yt-unwatch":
+		pl := slashOptionString(data, "playlist")
+		if pl == "" {
+			c.showYouTubeUnwatchPicker(s, ic, false, false)
+		} else {
+			c.runYouTubeUnwatchCard(s, ic, pl, false)
+		}
+		return
+	case "yt-list":
+		c.showYouTubeListCard(s, ic, false, false)
+		return
+	case "yt-sync":
+		c.showYouTubeSyncCard(s, ic, "", false, false, false)
+		return
+	case "wl-stats":
+		c.showWaveLinkStatsCard(s, ic, false, false)
+		return
+	case "wl-list":
+		c.showWaveLinkListCard(s, ic, slashOptionString(data, "search"), false, false)
+		return
+	case "wl-import":
+		u := slashOptionString(data, "url")
+		if u == "" {
+			c.openUIModal(s, ic, "wl-import")
+		} else {
+			c.runWaveLinkImportCard(s, ic, u)
+		}
+		return
+
+	// --- MemoStack ---
+	case "memo-accounts":
+		c.showMemoAccountsCard(s, ic, false, false)
+		return
+	case "memo-list":
+		c.showMemoListCard(s, ic, slashOptionString(data, "account"), slashOptionString(data, "tag"), false, false)
+		return
+	case "memo-search":
+		q := slashOptionString(data, "query")
+		acct := slashOptionString(data, "account")
+		if q == "" {
+			c.openUIModal(s, ic, "memo-search", acct)
+		} else {
+			c.showMemoSearchCard(s, ic, acct, q, false, false)
+		}
+		return
+	case "memo-read":
+		id := slashOptionString(data, "id")
+		acct := slashOptionString(data, "account")
+		if id == "" {
+			c.showMemoReadPicker(s, ic, acct, false, false)
+		} else {
+			c.showMemoDetailCard(s, ic, acct, id, false)
+		}
+		return
+	case "memo-add":
+		title := slashOptionString(data, "title")
+		content := slashOptionString(data, "content")
+		acct := slashOptionString(data, "account")
+		if title == "" || content == "" {
+			c.openUIModal(s, ic, "memo-add", acct)
+		} else {
+			c.runMemoCreateCard(s, ic, acct, title, content, nil, false)
+		}
+		return
+
+	// --- 9Router & Weather ---
+	case "quota":
+		c.showQuotaCard(s, ic, false, false)
+		return
+	case "weather":
+		c.showWeatherCard(s, ic, slashOptionString(data, "locations"), false, false)
+		return
+	case "set-weather":
+		locs := slashOptionString(data, "locations")
+		if locs == "" {
+			c.showSetWeatherPicker(s, ic, false)
+		} else {
+			c.runSetWeatherCard(s, ic, locs)
+		}
+		return
+
+	// --- GitHub Watch & PR ---
+	case "list-watch":
+		c.showWatchListCard(s, ic, false, false)
+		return
+	case "watch-repo":
+		repo := slashOptionString(data, "repo")
+		if repo == "" {
+			c.openUIModal(s, ic, "watch-repo")
+		} else {
+			c.runWatchRepoCard(s, ic, repo)
+		}
+		return
+	case "unwatch-repo":
+		repo := slashOptionString(data, "repo")
+		if repo == "" {
+			c.showUnwatchRepoPicker(s, ic, false, false)
+		} else {
+			c.runUnwatchRepoCard(s, ic, repo, false)
+		}
+		return
+	case "watch-pr":
+		repo := slashOptionString(data, "repo")
+		num, _ := slashOptionInt(data, "number")
+		if repo == "" {
+			c.openUIModal(s, ic, "watch-pr")
+		} else {
+			c.runWatchPRCard(s, ic, repo, num)
+		}
+		return
+	case "unwatch-pr":
+		repo := slashOptionString(data, "repo")
+		num, hasNum := slashOptionInt(data, "number")
+		if repo == "" || !hasNum {
+			c.showUnwatchPRPicker(s, ic, false, false)
+		} else {
+			c.runUnwatchPRCard(s, ic, repo, num, false)
+		}
+		return
+	case "pr-review":
+		repo := slashOptionString(data, "repo")
+		num, _ := slashOptionInt(data, "number")
+		if repo == "" {
+			c.showPRReviewPicker(s, ic, false, false)
+		} else {
+			c.showPRReviewCard(s, ic, repo, num, false, false)
+		}
+		return
+	case "pr-limit":
+		lim, hasLim := slashOptionInt(data, "limit")
+		if !hasLim || lim <= 0 {
+			c.showPRLimitCard(s, ic, false, false)
+		} else {
+			c.runPRLimitCard(s, ic, lim, false)
+		}
+		return
+
+	// --- Memory & System Notes ---
+	case "memory":
+		c.showMemoryCard(s, ic, slashOptionString(data, "category"), false, false)
+		return
+	case "forget":
+		id, hasID := slashOptionInt(data, "id")
+		if !hasID || id <= 0 {
+			c.showForgetMemoryPicker(s, ic, false, false)
+		} else {
+			c.runForgetMemoryCard(s, ic, fmt.Sprintf("%d", id), false)
+		}
+		return
+	case "notes":
+		c.showNotesCard(s, ic, slashOptionString(data, "query"), "", false, false)
+		return
+	case "save-note":
+		cat := slashOptionString(data, "category")
+		title := slashOptionString(data, "title")
+		content := slashOptionString(data, "content")
+		if title == "" || content == "" {
+			if cat != "" {
+				c.openUIModal(s, ic, "save-note", cat)
+			} else {
+				c.showSaveNotePicker(s, ic)
+			}
+		} else {
+			c.runSaveNoteCard(s, ic, cat, title, content)
+		}
+		return
+
+	// --- Jira & Lark ---
+	case "jira":
+		c.showJiraCard(s, ic, user, slashOptionString(data, "filter"), false)
+		return
+	case "lark":
+		days, hasDays := slashOptionInt(data, "days")
+		if !hasDays {
+			days = 1
+		}
+		c.showLarkCard(s, ic, user, slashOptionString(data, "date"), days, false)
 		return
 	}
 
@@ -639,19 +926,18 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		return
 	}
 
-	if cmdName == "vc-join" || cmdName == "vc-leave" {
-		c.handleVoiceSlashCommand(s, ic, user, cmdName)
-		return
-	}
-
-	if cmdName == "clear-chat" {
-		c.respondInteractionText(s, ic, "Đã đặt lại ngữ cảnh hội thoại của kênh này về trạng thái ban đầu (dữ liệu SQLite vẫn được giữ nguyên).", false)
-		c.dispatchSlashCommand(ic, user, "/clear")
-		return
-	}
-
+	// AI-synthesized commands (/daily-report, /morning, /evening, /reflect):
+	// Friendly human-oriented acknowledgment (zero raw command syntax) + attach interactive buttons on final reply!
 	cmdText := buildSlashCommandText(data)
-	c.respondInteractionText(s, ic, fmt.Sprintf("Đang xử lý `%s`...", cmdText), true)
+	c.ensureUIStore().setPendingCommand(ic.ChannelID, cmdName)
+	embed := uiEmbed(
+		"⏳ "+friendlyCommandName(cmdName),
+		friendlyDispatchNotice(cmdName),
+		uiColorPrimary,
+		nil,
+		"Đang tổng hợp dữ liệu...",
+	)
+	c.sendInteractionCard(s, ic, embed, true, false)
 	c.dispatchSlashCommand(ic, user, cmdText)
 }
 

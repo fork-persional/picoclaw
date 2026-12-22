@@ -94,6 +94,12 @@ func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatI
 		SessionKey: sessionKey,
 		Content:    response,
 	}
+	if voteJSON := al.consumePendingMemoVoteDiscordJSON(channel, chatID); voteJSON != "" {
+		if msg.Context.Raw == nil {
+			msg.Context.Raw = make(map[string]string, 2)
+		}
+		msg.Context.Raw["discord_memo_vote"] = voteJSON
+	}
 	if sessionKey != "" {
 		msg.ContextUsage = computeContextUsage(al.agentForSession(sessionKey), sessionKey)
 	}

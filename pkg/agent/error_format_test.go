@@ -50,3 +50,20 @@ func TestFormatProcessingError_NonAuth(t *testing.T) {
 		t.Fatalf("formatted error = %q, want %q", got, want)
 	}
 }
+
+func TestFormatProcessingErrorForChannel_DiscordFriendlyVietnamese(t *testing.T) {
+	authErr := errors.New(`API request failed: Status: 401 Body: {"error":{"message":"Incorrect API key provided"}}`)
+	gotAuth := formatProcessingErrorForChannel(authErr, "discord", "FXZ")
+	if strings.Contains(gotAuth, "Error processing message:") || strings.Contains(gotAuth, "Original error:") || strings.Contains(gotAuth, `{"error"`) {
+		t.Fatalf("discord auth error must hide raw technical dump, got %q", gotAuth)
+	}
+	if !strings.Contains(gotAuth, "9Router AI") {
+		t.Fatalf("discord auth error should guide user to 9Router AI panel, got %q", gotAuth)
+	}
+
+	otherErr := errors.New("unexpected upstream panic 0xdeadbeef")
+	gotOther := formatProcessingErrorForChannel(otherErr, "discord", "FXZ")
+	if strings.Contains(gotOther, "Error processing message:") || strings.Contains(gotOther, "0xdeadbeef") {
+		t.Fatalf("discord generic error must hide raw code/error string, got %q", gotOther)
+	}
+}
