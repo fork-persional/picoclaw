@@ -60,7 +60,9 @@ func (c *DiscordChannel) handleInfraComponent(s *discordgo.Session, ic *discordg
 	switch parts[0] {
 	case "vitals":
 		scope := "all"
-		if len(parts) >= 2 {
+		if len(parts) >= 3 && parts[1] == "refresh" {
+			scope = parts[2]
+		} else if len(parts) >= 2 && parts[1] != "refresh" {
 			scope = parts[1]
 		}
 		c.showServerVitalsCard(s, ic, scope, true, false)
@@ -84,6 +86,11 @@ func (c *DiscordChannel) handleInfraComponent(s *discordgo.Session, ic *discordg
 	case "logs":
 		if len(parts) >= 2 && parts[1] == "pick" && len(values) == 1 {
 			c.showNPLogsView(s, ic, values[0], 35, true, false)
+			return
+		}
+		if len(parts) >= 4 && parts[1] == "refresh" {
+			lines, _ := strconv.Atoi(parts[3])
+			c.showNPLogsView(s, ic, parts[2], lines, true, false)
 			return
 		}
 		if len(parts) >= 3 {
@@ -249,7 +256,7 @@ func (c *DiscordChannel) showServerVitalsCard(s *discordgo.Session, ic *discordg
 		uiButton("ui:infra:tunnels", "Đường dẫn", discordgo.SecondaryButton),
 	)
 	actRow := uiActionRow(
-		uiButton("ui:infra:vitals:"+scope, "Làm mới", discordgo.SecondaryButton),
+		uiButton("ui:infra:vitals:refresh:"+scope, "Làm mới", discordgo.SecondaryButton),
 		uiButton("ui:go:np-logs", "Xem nhật ký", discordgo.SecondaryButton),
 		uiButton("ui:go:vps-restart", "Khởi động lại", discordgo.SecondaryButton),
 		uiLinkButton("Mở NodePilot", "https://nodepilot.stephen.id.vn"),
@@ -595,7 +602,7 @@ func (c *DiscordChannel) showNPLogsView(s *discordgo.Session, ic *discordgo.Inte
 		uiButton(fmt.Sprintf("ui:infra:logs:%s:30", target), "30 dòng", styleIf(lines <= 35)),
 		uiButton(fmt.Sprintf("ui:infra:logs:%s:60", target), "60 dòng", styleIf(lines > 35 && lines <= 70)),
 		uiButton(fmt.Sprintf("ui:infra:logs:%s:100", target), "100 dòng", styleIf(lines > 70)),
-		uiButton(fmt.Sprintf("ui:infra:logs:%s:%d", target, lines), "Làm mới", discordgo.SecondaryButton),
+		uiButton(fmt.Sprintf("ui:infra:logs:refresh:%s:%d", target, lines), "Làm mới", discordgo.SecondaryButton),
 	)
 	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, selectRow, btnRow)
 }

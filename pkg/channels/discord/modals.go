@@ -253,8 +253,13 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 		return true
 	}
 
+	var appData discordgo.ApplicationCommandInteractionData
+	if ic != nil && ic.Interaction != nil && ic.Type == discordgo.InteractionApplicationCommand {
+		appData = ic.ApplicationCommandData()
+	}
+
 	if cmdName == "sec-otp-request" {
-		purpose := slashOptionString(ic.ApplicationCommandData(), "purpose")
+		purpose := slashOptionString(appData, "purpose")
 		if purpose == "" {
 			c.showOTPRequestPicker(s, ic, false)
 		} else {
@@ -264,7 +269,7 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 	}
 
 	if cmdName == "router-oauth" {
-		provider := slashOptionString(ic.ApplicationCommandData(), "provider")
+		provider := slashOptionString(appData, "provider")
 		if provider == "" {
 			c.showRouterOAuthPicker(s, ic, false)
 		} else {
@@ -274,20 +279,19 @@ func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic 
 	}
 
 	if cmdName == "backup-list" {
-		target := slashOptionString(ic.ApplicationCommandData(), "target")
-		tier := slashOptionString(ic.ApplicationCommandData(), "tier")
+		target := slashOptionString(appData, "target")
+		tier := slashOptionString(appData, "tier")
 		c.showBackupListCard(s, ic, target, tier, false, true)
 		return true
 	}
 
 	if cmdName == "backup-restore" {
-		data := ic.ApplicationCommandData()
-		target := slashOptionString(data, "target")
-		tier := slashOptionString(data, "tier")
-		file := slashOptionString(data, "file")
-		mode := slashOptionString(data, "mode")
-		drop, _ := slashOptionBool(data, "drop")
-		sendOTP, _ := slashOptionBool(data, "send_otp")
+		target := slashOptionString(appData, "target")
+		tier := slashOptionString(appData, "tier")
+		file := slashOptionString(appData, "file")
+		mode := slashOptionString(appData, "mode")
+		drop, _ := slashOptionBool(appData, "drop")
+		sendOTP, _ := slashOptionBool(appData, "send_otp")
 		if target == "" && !sendOTP {
 			c.showBackupRestoreStudio(s, ic, "wavelink", tier, mode, drop, false)
 			return true
