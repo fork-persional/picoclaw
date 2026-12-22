@@ -75,7 +75,8 @@ type DiscordChannel struct {
 	ttsPlayID    uint64
 	ttsStartedAt time.Time
 
-	policy *discordChannelPolicy
+	policy  *discordChannelPolicy
+	uiStore *discordUIStore
 }
 
 func NewDiscordChannel(
@@ -123,6 +124,7 @@ func NewDiscordChannel(
 		chatGuildCache:           make(map[string]string),
 		autoVoiceChannelID:       strings.TrimSpace(os.Getenv("DISCORD_AUTO_VOICE_CHANNEL_ID")),
 		voiceTranscriptChannelID: strings.TrimSpace(os.Getenv("DISCORD_VOICE_TRANSCRIPT_CHANNEL_ID")),
+		uiStore:                  newDiscordUIStore(),
 	}
 	ch.playTTSFn = ch.playTTS
 	ch.ttsVoiceFn = ch.voiceConnectionForTTS
@@ -252,10 +254,38 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 	if !isToolFeedback {
 		content = redactDiscordSecretEcho(content)
 	}
+	if !isToolFeedback && !isVoiceTranscript && len(msg.Context.Raw) > 0 {
+		if rawVote := strings.TrimSpace(msg.Context.Raw["discord_memo_vote"]); rawVote != "" {
+			if embed, rows, ok := buildMemoVoteDiscordCard(rawVote); ok {
+				if hasTrackedMsg {
+					c.dismissTrackedToolFeedbackMessage(ctx, channelID, trackedMsgID)
+				}
+				replyToID := strings.TrimSpace(msg.ReplyToMessageID)
+				if statusReplyTo := c.dismissStatusMessage(ctx, channelID); replyToID == "" {
+					replyToID = statusReplyTo
+				}
+				msgID, err := c.sendCardMessage(ctx, channelID, embed, rows, replyToID, true)
+				if err != nil {
+					return nil, err
+				}
+				return []string{msgID}, nil
+			}
+		}
+	}
+	var components []discordgo.MessageComponent
 	if !isToolFeedback && !isVoiceTranscript {
+		if pendingCmd := c.ensureUIStore().takePendingCommand(channelID); pendingCmd != "" {
+			components = friendlyAIActionRow(pendingCmd)
+		}
 		safeMsg := msg
 		safeMsg.Content = content
-		if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, safeMsg); handled {
+		if len(components) > 0 {
+			if msgIDs, handled := c.finalizeTrackedToolFeedbackMessage(ctx, channelID, content, func(eCtx context.Context, chID, mID, body string) error {
+				return c.editMessageWithComponents(eCtx, chID, mID, body, components)
+			}); handled {
+				return msgIDs, nil
+			}
+		} else if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, safeMsg); handled {
 			if len(msgIDs) > 0 {
 				c.attachCommandButtons(ctx, channelID, msgIDs[len(msgIDs)-1], content)
 			}
@@ -272,14 +302,14 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]s
 		content = channels.InitialAnimatedToolFeedbackContent(msg.Content)
 	}
 	pingOwner := !isToolFeedback && !isVoiceTranscript
-	msgID, err := c.sendChunkWithPing(ctx, channelID, content, replyToID, pingOwner)
+	msgID, err := c.sendChunkWithComponents(ctx, channelID, content, replyToID, pingOwner, components)
 	if err != nil {
 		return nil, err
 	}
 	if isToolFeedback {
 		c.RecordToolFeedbackMessage(channelID, msgID, msg.Content)
 	} else {
-		if !isVoiceTranscript {
+		if !isVoiceTranscript && len(components) == 0 {
 			c.attachCommandButtons(ctx, channelID, msgID, content)
 		}
 		if hasTrackedMsg {
@@ -448,10 +478,23 @@ func (c *DiscordChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMes
 
 // EditMessage implements channels.MessageEditor.
 func (c *DiscordChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
+	return c.editMessageWithComponents(ctx, chatID, messageID, content, nil)
+}
+
+func (c *DiscordChannel) editMessageWithComponents(
+	ctx context.Context,
+	chatID string,
+	messageID string,
+	content string,
+	components []discordgo.MessageComponent,
+) error {
 	content = limitDiscordLinkEmbeds(content, 1)
 	edit := discordgo.NewMessageEdit(chatID, messageID).
 		SetContent(content).
 		SetEmbeds([]*discordgo.MessageEmbed{})
+	if cleanRows := filterNonEmptyRows(components...); len(cleanRows) > 0 {
+		edit.Components = &cleanRows
+	}
 	_, err := c.session.ChannelMessageEditComplex(edit, discordgo.WithContext(ctx))
 	c.markStatusEdited(chatID, messageID)
 	return err
@@ -627,7 +670,17 @@ func (c *DiscordChannel) sendChunk(ctx context.Context, channelID, content, repl
 }
 
 func (c *DiscordChannel) sendChunkWithPing(ctx context.Context, channelID, content, replyToID string, pingOwner bool) (string, error) {
+	return c.sendChunkWithComponents(ctx, channelID, content, replyToID, pingOwner, nil)
+}
+
+func (c *DiscordChannel) sendChunkWithComponents(
+	ctx context.Context,
+	channelID, content, replyToID string,
+	pingOwner bool,
+	components []discordgo.MessageComponent,
+) (string, error) {
 	content = limitDiscordLinkEmbeds(content, 1)
+	cleanRows := filterNonEmptyRows(components...)
 	// Use the passed ctx for timeout control
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -643,6 +696,27 @@ func (c *DiscordChannel) sendChunkWithPing(ctx context.Context, channelID, conte
 			err error
 		)
 
+		sendWithoutRef := func() (*discordgo.Message, error) {
+			if pingOwner {
+				pinged, am := c.ensureOwnerPing(content)
+				if am != nil || len(cleanRows) > 0 {
+					return c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+						Content:         pinged,
+						AllowedMentions: am,
+						Components:      cleanRows,
+					})
+				}
+				return c.session.ChannelMessageSend(channelID, content)
+			}
+			if len(cleanRows) > 0 {
+				return c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+					Content:    content,
+					Components: cleanRows,
+				})
+			}
+			return c.session.ChannelMessageSend(channelID, content)
+		}
+
 		// If we have a real message ID, send as Reply with RepliedUser allowed so Discord shows a red badge.
 		if replyToID != "" {
 			msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
@@ -654,39 +728,91 @@ func (c *DiscordChannel) sendChunkWithPing(ctx context.Context, channelID, conte
 				AllowedMentions: &discordgo.MessageAllowedMentions{
 					RepliedUser: true,
 				},
+				Components: cleanRows,
 			})
 			if err != nil {
 				// Fall back to sending with subtle owner ping (e.g. slash interaction ID is not a channel message ID).
-				if pingOwner {
-					pinged, am := c.ensureOwnerPing(content)
-					if am != nil {
-						msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
-							Content:         pinged,
-							AllowedMentions: am,
-						})
-					} else {
-						msg, err = c.session.ChannelMessageSend(channelID, content)
-					}
-				} else {
-					msg, err = c.session.ChannelMessageSend(channelID, content)
-				}
-			}
-		} else if pingOwner {
-			pinged, am := c.ensureOwnerPing(content)
-			if am != nil {
-				msg, err = c.session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
-					Content:         pinged,
-					AllowedMentions: am,
-				})
-			} else {
-				msg, err = c.session.ChannelMessageSend(channelID, content)
+				msg, err = sendWithoutRef()
 			}
 		} else {
-			msg, err = c.session.ChannelMessageSend(channelID, content)
+			msg, err = sendWithoutRef()
 		}
 
 		if err != nil {
 			done <- result{err: fmt.Errorf("discord send: %w", channels.ErrTemporary)}
+			return
+		}
+		done <- result{id: msg.ID}
+	}()
+
+	select {
+	case r := <-done:
+		return r.id, r.err
+	case <-sendCtx.Done():
+		return "", sendCtx.Err()
+	}
+}
+
+func (c *DiscordChannel) sendCardMessage(
+	ctx context.Context,
+	channelID string,
+	embed *discordgo.MessageEmbed,
+	components []discordgo.MessageComponent,
+	replyToID string,
+	pingOwner bool,
+) (string, error) {
+	if c == nil || c.session == nil || embed == nil {
+		return "", nil
+	}
+	cleanRows := filterNonEmptyRows(components...)
+	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+
+	type result struct {
+		id  string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var (
+			msg *discordgo.Message
+			err error
+		)
+		buildPayload := func(withRef bool) *discordgo.MessageSend {
+			payload := &discordgo.MessageSend{
+				Embeds:     []*discordgo.MessageEmbed{embed},
+				Components: cleanRows,
+			}
+			if withRef && replyToID != "" {
+				payload.Reference = &discordgo.MessageReference{
+					MessageID: replyToID,
+					ChannelID: channelID,
+				}
+				payload.AllowedMentions = &discordgo.MessageAllowedMentions{
+					RepliedUser: true,
+				}
+				return payload
+			}
+			if pingOwner && c.ownerUserID != "" {
+				payload.Content = "-# <@" + c.ownerUserID + ">"
+				payload.AllowedMentions = &discordgo.MessageAllowedMentions{
+					Parse: []discordgo.AllowedMentionType{},
+					Users: []string{c.ownerUserID},
+				}
+			}
+			return payload
+		}
+
+		if replyToID != "" {
+			msg, err = c.session.ChannelMessageSendComplex(channelID, buildPayload(true))
+			if err != nil {
+				msg, err = c.session.ChannelMessageSendComplex(channelID, buildPayload(false))
+			}
+		} else {
+			msg, err = c.session.ChannelMessageSendComplex(channelID, buildPayload(false))
+		}
+		if err != nil {
+			done <- result{err: fmt.Errorf("discord send card: %w", channels.ErrTemporary)}
 			return
 		}
 		done <- result{id: msg.ID}
@@ -747,7 +873,8 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if m.GuildID != "" && containsSensitiveSecret(m.Content) {
 		_ = s.ChannelMessageDelete(m.ChannelID, m.ID)
-		_, _ = c.sendChunk(c.ctx, m.ChannelID, "🔒 Thông tin bảo mật của bạn đã được hệ thống ẩn/xóa khỏi kênh chat để bảo vệ tài khoản. Vui lòng dùng lệnh popup ẩn (`/np-unlock`, `/np-set-pin`, `/memo-connect`, `/wl-connect`, `/google-connect`) để nhập an toàn.", "")
+		embed, rows := buildSecretRedactedAlertCard()
+		_, _ = c.sendCardMessage(c.ctx, m.ChannelID, embed, rows, "", true)
 		return
 	}
 
@@ -787,9 +914,8 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if slashCmd, isSlash := extractLeadingSlashCommand(content); isSlash {
 		if m.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(m.ChannelID, slashCmd) {
-			denyMsg := fmt.Sprintf("Lệnh `/%s` không dùng ở kênh này. Vui lòng chạy tại: %s",
-				slashCmd, c.policy.allowedChannelsHint(slashCmd))
-			_, _ = c.sendChunk(c.ctx, m.ChannelID, denyMsg, m.ID)
+			embed, rows := buildWrongChannelEmbed(slashCmd, c.policy.allowedChannelsHint(slashCmd))
+			_, _ = c.sendCardMessage(c.ctx, m.ChannelID, embed, rows, m.ID, false)
 			return
 		}
 		if slashCmd == "clear-chat" {

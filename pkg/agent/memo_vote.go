@@ -27,18 +27,21 @@ type memoRelatedCandidate struct {
 }
 
 type pendingMemoVote struct {
-	Channel         string
-	ChatID          string
-	SenderID        string
-	SessionKey      string
-	Account         string
-	ProposedTitle   string
-	ProposedContent string
-	ProposedTags    []string
-	RelatedNotes    []memoRelatedCandidate
-	CreatedAt       time.Time
-	ExpiresAt       time.Time
-	Timer           *time.Timer
+	Channel          string
+	ChatID           string
+	SenderID         string
+	SessionKey       string
+	Account          string
+	ProposedTitle    string
+	ProposedContent  string
+	ProposedTags     []string
+	ProposedFolderID string
+	ProposedColor    string
+	RelatedNotes     []memoRelatedCandidate
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
+	Timer            *time.Timer
+	UICardPending    bool
 }
 
 type memoVoteManager struct {
@@ -263,10 +266,12 @@ func parseMemoNeedsConfirmation(forLLM string) (*pendingMemoVote, bool) {
 		Account      string                 `json:"account"`
 		RelatedNotes []memoRelatedCandidate `json:"related_notes"`
 		Proposed     struct {
-			Account string   `json:"account"`
-			Title   string   `json:"title"`
-			Content string   `json:"content"`
-			Tags    []string `json:"tags"`
+			Account  string   `json:"account"`
+			Title    string   `json:"title"`
+			Content  string   `json:"content"`
+			Tags     []string `json:"tags"`
+			FolderID string   `json:"folder_id"`
+			Color    string   `json:"color"`
 		} `json:"proposed"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
@@ -280,11 +285,13 @@ func parseMemoNeedsConfirmation(forLLM string) (*pendingMemoVote, bool) {
 		acc = strings.TrimSpace(payload.Account)
 	}
 	return &pendingMemoVote{
-		Account:         acc,
-		ProposedTitle:   strings.TrimSpace(payload.Proposed.Title),
-		ProposedContent: payload.Proposed.Content,
-		ProposedTags:    append([]string(nil), payload.Proposed.Tags...),
-		RelatedNotes:    payload.RelatedNotes,
+		Account:          acc,
+		ProposedTitle:    strings.TrimSpace(payload.Proposed.Title),
+		ProposedContent:  payload.Proposed.Content,
+		ProposedTags:     append([]string(nil), payload.Proposed.Tags...),
+		ProposedFolderID: payload.Proposed.FolderID,
+		ProposedColor:    payload.Proposed.Color,
+		RelatedNotes:     payload.RelatedNotes,
 	}, true
 }
 
@@ -312,7 +319,48 @@ func FormatMemoVotePrompt(vote *pendingMemoVote) string {
 }
 
 func memoVoteTimeoutMessage() string {
-	return "[Lỗi] Thao tác ghi chú MemoStack thất bại: quá thời gian chờ phản hồi (5 phút). Vui lòng gửi lại yêu cầu nếu bạn vẫn muốn thực hiện."
+	return "⏱️ Thao tác lưu ghi chú MemoStack thất bại do quá 5 phút chờ xác nhận. Bạn có thể gửi lại yêu cầu bất cứ lúc nào nếu vẫn muốn lưu."
+}
+
+// consumePendingMemoVoteDiscordJSON returns one-shot UI card metadata for Discord so the channel
+// renders real clickable buttons instead of plain-text numeric vote instructions.
+func (al *AgentLoop) consumePendingMemoVoteDiscordJSON(channel, chatID string) string {
+	if al == nil || al.memoVotes == nil || !strings.EqualFold(strings.TrimSpace(channel), "discord") {
+		return ""
+	}
+	key := memoVoteKey(channel, chatID)
+	al.memoVotes.mu.Lock()
+	vote, ok := al.memoVotes.pending[key]
+	if !ok || vote == nil || !vote.UICardPending || len(vote.RelatedNotes) == 0 {
+		al.memoVotes.mu.Unlock()
+		return ""
+	}
+	vote.UICardPending = false
+	type uiRelated struct {
+		Title   string `json:"title"`
+		Preview string `json:"preview,omitempty"`
+	}
+	related := make([]uiRelated, 0, len(vote.RelatedNotes))
+	for _, n := range vote.RelatedNotes {
+		related = append(related, uiRelated{
+			Title:   strings.TrimSpace(n.Title),
+			Preview: strings.TrimSpace(n.Preview),
+		})
+	}
+	proposedTitle := vote.ProposedTitle
+	al.memoVotes.mu.Unlock()
+
+	raw, err := json.Marshal(struct {
+		ProposedTitle string      `json:"proposed_title"`
+		Related       []uiRelated `json:"related"`
+	}{
+		ProposedTitle: proposedTitle,
+		Related:       related,
+	})
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 func (al *AgentLoop) registerPendingMemoVote(ts *turnState, forLLM string) (string, bool) {
@@ -330,6 +378,7 @@ func (al *AgentLoop) registerPendingMemoVote(ts *turnState, forLLM string) (stri
 	vote.ChatID = ts.chatID
 	vote.SenderID = ts.opts.SenderID
 	vote.SessionKey = ts.sessionKey
+	vote.UICardPending = strings.EqualFold(strings.TrimSpace(ts.channel), "discord")
 
 	al.memoVotes.Register(vote, func(expired *pendingMemoVote) {
 		timeoutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -388,7 +437,7 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 
 	switch action {
 	case "cancel":
-		reply := "Đã hủy thao tác ghi chú MemoStack."
+		reply := "Đã hủy thao tác lưu ghi chú trên MemoStack."
 		recordVoteSession(reply)
 		return reply, true
 	case "edit":
@@ -398,7 +447,7 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 		target := vote.RelatedNotes[idx]
 		toolName := findMemoToolName(agent.Tools, "memo_update_note")
 		if toolName == "" {
-			reply := "[Lỗi] Không tìm thấy công cụ `memo_update_note` để cập nhật ghi chú cũ."
+			reply := "⚠️ Hiện chưa kết nối công cụ cập nhật ghi chú trên MemoStack."
 			recordVoteSession(reply)
 			return reply, true
 		}
@@ -426,7 +475,7 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 			if res != nil && strings.TrimSpace(res.ForLLM) != "" {
 				errText = strings.TrimSpace(res.ForLLM)
 			}
-			reply := fmt.Sprintf("[Lỗi] Cập nhật ghi chú cũ thất bại: %s", errText)
+			reply := fmt.Sprintf("⚠️ Cập nhật ghi chú cũ thất bại: %s", errText)
 			recordVoteSession(reply)
 			return reply, true
 		}
@@ -434,13 +483,13 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 		if vote.ProposedTitle != "" {
 			title = vote.ProposedTitle
 		}
-		reply := fmt.Sprintf("[Hoàn tất] Đã **cập nhật** ghi chú có sẵn **%s** trong MemoStack.", title)
+		reply := fmt.Sprintf("✅ Đã **cập nhật** ghi chú có sẵn **%s** trong MemoStack.", title)
 		recordVoteSession(reply)
 		return reply, true
 	case "create":
 		toolName := findMemoToolName(agent.Tools, "memo_create_note")
 		if toolName == "" {
-			reply := "[Lỗi] Không tìm thấy công cụ `memo_create_note` để tạo ghi chú mới."
+			reply := "⚠️ Hiện chưa kết nối công cụ tạo ghi chú trên MemoStack."
 			recordVoteSession(reply)
 			return reply, true
 		}
@@ -449,6 +498,12 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 			"title":        vote.ProposedTitle,
 			"content":      vote.ProposedContent,
 			"force_create": true,
+		}
+		if vote.ProposedFolderID != "" {
+			args["folder_id"] = vote.ProposedFolderID
+		}
+		if vote.ProposedColor != "" {
+			args["color"] = vote.ProposedColor
 		}
 		if vote.Account != "" {
 			args["account"] = vote.Account
@@ -462,11 +517,11 @@ func (al *AgentLoop) tryHandlePendingMemoVote(ctx context.Context, msg bus.Inbou
 			if res != nil && strings.TrimSpace(res.ForLLM) != "" {
 				errText = strings.TrimSpace(res.ForLLM)
 			}
-			reply := fmt.Sprintf("[Lỗi] Tạo ghi chú mới thất bại: %s", errText)
+			reply := fmt.Sprintf("⚠️ Tạo ghi chú mới thất bại: %s", errText)
 			recordVoteSession(reply)
 			return reply, true
 		}
-		reply := fmt.Sprintf("[Hoàn tất] Đã **tạo mới** ghi chú **%s** trong MemoStack.", vote.ProposedTitle)
+		reply := fmt.Sprintf("✅ Đã **tạo mới** ghi chú **%s** trong MemoStack.", vote.ProposedTitle)
 		recordVoteSession(reply)
 		return reply, true
 	default:

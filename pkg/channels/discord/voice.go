@@ -124,13 +124,23 @@ func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *disco
 	if cmdName == "vc-join" {
 		vs, err := s.State.VoiceState(ic.GuildID, user.ID)
 		if err != nil || vs == nil {
-			c.respondInteractionText(s, ic, "Bạn cần vào một kênh Voice trước rồi mới gọi `/vc-join` nhé!", true)
+			embed := uiEmbed(
+				"🎙️ Chưa ở trong phòng thoại",
+				"Bạn hãy tham gia một phòng thoại trước, sau đó bấm nút bên dưới để mời **JARVIS** vào nói chuyện trực tiếp.",
+				uiColorWarn,
+				nil,
+				"Hỗ trợ hội thoại giọng nói hai chiều",
+			)
+			c.sendInteractionCard(s, ic, embed, true, false, uiActionRow(
+				uiButton("ui:vc:join", "Thử tham gia lại", discordgo.PrimaryButton),
+			))
 			return
 		}
 		deferred := c.deferInteractionResponse(s, ic, false)
 		vc, err := s.ChannelVoiceJoin(c.ctx, ic.GuildID, vs.ChannelID, false, false)
 		if err != nil {
-			c.finishInteractionResponse(s, ic, fmt.Sprintf("Không thể tham gia kênh Voice: %v", err), false, deferred)
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tham gia phòng thoại", err.Error()), false, deferred,
+				uiActionRow(uiButton("ui:vc:join", "Thử lại", discordgo.PrimaryButton)))
 			return
 		}
 		c.voiceMu.Lock()
@@ -140,16 +150,33 @@ func (c *DiscordChannel) handleVoiceSlashCommand(s *discordgo.Session, ic *disco
 		if !alreadyActive {
 			go c.receiveVoice(vc, ic.GuildID, c.transcriptTargetChannel(ic.ChannelID))
 		}
-		c.finishInteractionResponse(s, ic, "🎙️ Đã tham gia kênh Voice! Bạn cứ nói tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", false, deferred)
+		voiceName := "phòng thoại"
+		if ch, chErr := s.State.Channel(vs.ChannelID); chErr == nil && ch != nil && strings.TrimSpace(ch.Name) != "" {
+			voiceName = "**" + ch.Name + "**"
+		}
+		embed := uiSuccessEmbed(
+			"🎙️ JARVIS đã tham gia phòng thoại",
+			fmt.Sprintf("Đã kết nối vào %s. Bạn cứ nói chuyện tự nhiên, JARVIS đang lắng nghe và sẽ phản hồi trực tiếp bằng giọng nói.", voiceName),
+			"Bấm nút bên dưới bất cứ lúc nào để ngắt kết nối",
+		)
+		c.sendInteractionCard(s, ic, embed, false, deferred, uiActionRow(
+			uiButton("ui:vc:leave", "Rời phòng thoại", discordgo.DangerButton),
+		))
 		return
 	}
 	if cmdName == "vc-leave" {
 		vc, exists := s.VoiceConnections[ic.GuildID]
 		if exists && vc != nil {
 			_ = vc.Disconnect(c.ctx)
-			c.respondInteractionText(s, ic, "Đã rời khỏi kênh Voice.", false)
+			embed := uiEmbed("👋 Đã rời phòng thoại", "JARVIS đã ngắt kết nối khỏi phòng thoại hiện tại.", uiColorPrimary, nil, "")
+			c.sendInteractionCard(s, ic, embed, false, false, uiActionRow(
+				uiButton("ui:vc:join", "Tham gia lại phòng thoại", discordgo.SuccessButton),
+			))
 		} else {
-			c.respondInteractionText(s, ic, "Bot hiện không ở trong kênh Voice nào.", true)
+			embed := uiEmbed("🎙️ Không ở trong phòng thoại", "JARVIS hiện chưa kết nối vào phòng thoại nào.", uiColorPrimary, nil, "")
+			c.sendInteractionCard(s, ic, embed, true, false, uiActionRow(
+				uiButton("ui:vc:join", "Tham gia phòng thoại", discordgo.PrimaryButton),
+			))
 		}
 	}
 }

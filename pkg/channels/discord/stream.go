@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bwmarrin/discordgo"
+
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
@@ -50,9 +52,11 @@ func (c *DiscordChannel) BeginStream(_ context.Context, chatID string) (channels
 		sendNoPingFn: func(ctx context.Context, chID, content, replyToID string) (string, error) {
 			return c.sendChunkWithPing(ctx, chID, content, replyToID, false)
 		},
-		editFn:          c.EditMessage,
-		deleteFn:        c.DeleteMessage,
-		dismissStatusFn: c.dismissStatusMessage,
+		editFn:               c.EditMessage,
+		editWithComponentsFn: c.editMessageWithComponents,
+		sendWithComponentsFn: c.sendChunkWithComponents,
+		deleteFn:             c.DeleteMessage,
+		dismissStatusFn:      c.dismissStatusMessage,
 	}
 	if c.BaseChannel != nil {
 		if rec, ok := c.GetPlaceholderRecorder().(channels.InflightRecorder); ok && rec != nil {
@@ -76,8 +80,10 @@ type discordStreamer struct {
 	nowFn           func() time.Time
 	sendFn          func(ctx context.Context, channelID, content, replyToID string) (string, error)
 	sendNoPingFn    func(ctx context.Context, channelID, content, replyToID string) (string, error)
-	editFn          func(ctx context.Context, chatID, messageID, content string) error
-	deleteFn        func(ctx context.Context, chatID, messageID string) error
+	editFn               func(ctx context.Context, chatID, messageID, content string) error
+	editWithComponentsFn func(ctx context.Context, chatID, messageID, content string, components []discordgo.MessageComponent) error
+	sendWithComponentsFn func(ctx context.Context, channelID, content, replyToID string, pingOwner bool, components []discordgo.MessageComponent) (string, error)
+	deleteFn             func(ctx context.Context, chatID, messageID string) error
 	dismissStatusFn func(ctx context.Context, chatID string) string
 	onCreatedFn     func(chatID, msgID string)
 	onClearedFn     func(chatID string)
@@ -189,11 +195,22 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 		return nil
 	}
 
+	var components []discordgo.MessageComponent
+	if s.ch != nil && s.ch.uiStore != nil {
+		if pendingCmd := s.ch.uiStore.takePendingCommand(s.chatID); pendingCmd != "" {
+			components = friendlyAIActionRow(pendingCmd)
+		}
+	}
+
 	if s.msgID != "" {
 		if s.pingedOwner && s.ch != nil {
 			chunks[0], _ = s.ch.ensureOwnerPing(chunks[0])
 		}
-		if err := s.editFn(ctx, s.chatID, s.msgID, chunks[0]); err != nil {
+		if len(chunks) == 1 && len(components) > 0 && s.editWithComponentsFn != nil {
+			if err := s.editWithComponentsFn(ctx, s.chatID, s.msgID, chunks[0], components); err != nil {
+				return err
+			}
+		} else if err := s.editFn(ctx, s.chatID, s.msgID, chunks[0]); err != nil {
 			return err
 		}
 	} else {
@@ -201,7 +218,15 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 		if s.dismissStatusFn != nil {
 			replyToID = s.dismissStatusFn(ctx, s.chatID)
 		}
-		id, err := s.sendFn(ctx, s.chatID, chunks[0], replyToID)
+		var (
+			id  string
+			err error
+		)
+		if len(chunks) == 1 && len(components) > 0 && s.sendWithComponentsFn != nil {
+			id, err = s.sendWithComponentsFn(ctx, s.chatID, chunks[0], replyToID, true, components)
+		} else {
+			id, err = s.sendFn(ctx, s.chatID, chunks[0], replyToID)
+		}
 		if err != nil {
 			return err
 		}
@@ -213,14 +238,23 @@ func (s *discordStreamer) Finalize(ctx context.Context, content string) error {
 		extraSendFn = s.sendFn
 	}
 	lastID := s.msgID
-	for _, extra := range chunks[1:] {
-		id, err := extraSendFn(ctx, s.chatID, extra, "")
+	for i, extra := range chunks[1:] {
+		isLast := i == len(chunks[1:])-1
+		var (
+			id  string
+			err error
+		)
+		if isLast && len(components) > 0 && s.sendWithComponentsFn != nil {
+			id, err = s.sendWithComponentsFn(ctx, s.chatID, extra, "", false, components)
+		} else {
+			id, err = extraSendFn(ctx, s.chatID, extra, "")
+		}
 		if err != nil {
 			return err
 		}
 		lastID = id
 	}
-	if s.ch != nil {
+	if s.ch != nil && len(components) == 0 {
 		s.ch.attachCommandButtons(ctx, s.chatID, lastID, finalText)
 	}
 	return nil

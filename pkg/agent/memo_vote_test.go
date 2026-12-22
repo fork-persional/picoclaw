@@ -124,10 +124,12 @@ func sampleNeedsConfirmationJSON() string {
 			},
 		},
 		"proposed": map[string]any{
-			"account": "main",
-			"title":   "Icon thùng rác đỏ",
-			"content": "Hiển thị 3 icon thùng rác đỏ",
-			"tags":    []string{"ui"},
+			"account":   "main",
+			"title":     "Icon thùng rác đỏ",
+			"content":   "Hiển thị 3 icon thùng rác đỏ",
+			"tags":      []string{"ui"},
+			"folder_id": "6b1a17d3f1ed8f448da3edf9",
+			"color":     "#abcdef",
 		},
 	})
 	return string(b)
@@ -210,6 +212,9 @@ func TestMemoVote_CreateChoiceForcesCreate(t *testing.T) {
 	if len(createTool.calls) != 1 || createTool.calls[0]["force_create"] != true {
 		t.Fatalf("expected 1 force_create=true call, got %+v", createTool.calls)
 	}
+	if createTool.calls[0]["folder_id"] != "6b1a17d3f1ed8f448da3edf9" || createTool.calls[0]["color"] != "#abcdef" {
+		t.Fatalf("create confirmation lost the target folder or color: %+v", createTool.calls[0])
+	}
 	if len(updateTool.calls) != 0 {
 		t.Fatalf("expected 0 update calls, got %+v", updateTool.calls)
 	}
@@ -250,6 +255,45 @@ func TestMemoVote_TimeoutFailsAfterDeadline(t *testing.T) {
 	}
 	if out.Channel != "feishu" || out.ChatID != "oc_timeout" || !strings.Contains(out.Content, "thất bại") || !strings.Contains(out.Content, "5 phút") {
 		t.Fatalf("unexpected timeout failure message: %+v", out)
+	}
+}
+
+func TestMemoVote_DiscordPublishesOneShotInteractiveCardMetadata(t *testing.T) {
+	createTool := &stubMemoTool{name: "mcp_fxz_memo_create_note"}
+	updateTool := &stubMemoTool{name: "mcp_fxz_memo_update_note"}
+	al, msgBus := newTestAgentLoopForMemoVote(t, createTool, updateTool)
+	defer al.Close()
+
+	agent := al.GetRegistry().GetDefaultAgent()
+	ts := &turnState{
+		agent:      agent,
+		channel:    "discord",
+		chatID:     "discord-chan-1",
+		sessionKey: "sk_discord_1",
+		opts: processOptions{
+			SenderID: "owner-1",
+		},
+	}
+	prompt, intercepted := al.registerPendingMemoVote(ts, sampleNeedsConfirmationJSON())
+	if !intercepted {
+		t.Fatal("expected vote registration for discord")
+	}
+
+	al.PublishResponseIfNeeded(context.Background(), "discord", "discord-chan-1", "sk_discord_1", prompt)
+	out := <-msgBus.OutboundChan()
+	rawCard := out.Context.Raw["discord_memo_vote"]
+	if rawCard == "" || !strings.Contains(rawCard, "Icon xóa ẩn chỉnh sửa") || !strings.Contains(rawCard, "Icon thùng rác đỏ") {
+		t.Fatalf("expected discord_memo_vote UI card metadata on first publish, got %q", rawCard)
+	}
+	if strings.Contains(rawCard, "note_abc123") {
+		t.Fatalf("discord_memo_vote metadata must not expose raw DB note ID: %q", rawCard)
+	}
+
+	// Second publish in same channel must NOT re-attach the one-shot vote card metadata.
+	al.PublishResponseIfNeeded(context.Background(), "discord", "discord-chan-1", "sk_discord_1", "Tin nhắn tiếp theo")
+	out2 := <-msgBus.OutboundChan()
+	if out2.Context.Raw["discord_memo_vote"] != "" {
+		t.Fatalf("expected one-shot consumption of discord_memo_vote, got %q", out2.Context.Raw["discord_memo_vote"])
 	}
 }
 
