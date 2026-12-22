@@ -669,13 +669,23 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	data := ic.ApplicationCommandData()
 	cmdName := strings.ToLower(strings.TrimSpace(data.Name))
 
-	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, cmdName) {
-		embed, rows := buildWrongChannelEmbed(cmdName, c.policy.allowedChannelsHint(cmdName))
-		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+	if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, cmdName) {
+		switch cmdName {
+		case "daily-report", "morning", "evening", "reflect":
+			c.offerCommandChannel(s, ic, user, cmdName, buildSlashCommandText(data), nil, false)
+		case "clear-chat":
+			c.offerCommandChannel(s, ic, user, cmdName, "/clear", nil, false)
+		default:
+			c.offerCommandChannel(s, ic, user, cmdName, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+				c.runSlashInteraction(s, ic, user, cmdName, data)
+			}, false)
+		}
 		return
 	}
+	c.runSlashInteraction(s, ic, user, cmdName, data)
+}
 
-	// Route every single Discord command through real interactive UI!
+func (c *DiscordChannel) runSlashInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string, data discordgo.ApplicationCommandInteractionData) {
 	switch cmdName {
 	case "fxz":
 		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
@@ -922,7 +932,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		return
 	}
 
-	if c.maybeHandleSecretSlashCommand(s, ic, user, cmdName) {
+	if c.maybeHandleSecretSlashCommand(s, ic, user, cmdName, data) {
 		return
 	}
 
@@ -941,7 +951,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	c.dispatchSlashCommand(ic, user, cmdText)
 }
 
-func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, user *discordgo.User, cmdText string) {
+func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, user *discordgo.User, cmdText string) error {
 	peerKind := "channel"
 	if ic.GuildID == "" {
 		peerKind = "direct"
@@ -974,19 +984,21 @@ func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, u
 		Username:    user.Username,
 		DisplayName: user.Username,
 	}
-	c.HandleInboundContext(c.ctx, ic.ChannelID, cmdText, nil, inboundCtx, sender)
+	return c.HandleInboundContext(c.ctx, ic.ChannelID, cmdText, nil, inboundCtx, sender)
 }
 
 func (c *DiscordChannel) respondInteractionText(s *discordgo.Session, ic *discordgo.InteractionCreate, content string, ephemeral bool) {
 	var flags discordgo.MessageFlags
-	if ephemeral {
+	if ephemeral || isEphemeralUIMessage(ic) {
 		flags = discordgo.MessageFlagsEphemeral
 	}
 	err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: content,
-			Flags:   flags,
+			Content:         content,
+			Flags:           flags,
+			Components:      c.withUIBack(ic, nil),
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
 	})
 	if err != nil {

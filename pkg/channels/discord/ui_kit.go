@@ -385,7 +385,7 @@ func (c *DiscordChannel) sendInteractionCard(s *discordgo.Session, ic *discordgo
 	if embed != nil {
 		embeds = []*discordgo.MessageEmbed{embed}
 	}
-	components := filterNonEmptyRows(rows...)
+	components := c.withUIBack(ic, filterNonEmptyRows(rows...))
 	empty := ""
 	if deferred {
 		if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
@@ -406,7 +406,7 @@ func (c *DiscordChannel) sendInteractionCard(s *discordgo.Session, ic *discordgo
 		return
 	}
 	var flags discordgo.MessageFlags
-	if ephemeral {
+	if ephemeral || isEphemeralUIMessage(ic) {
 		flags = discordgo.MessageFlagsEphemeral
 	}
 	if err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{

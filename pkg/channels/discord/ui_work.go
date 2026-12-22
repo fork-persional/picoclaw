@@ -804,16 +804,19 @@ func (c *DiscordChannel) showJiraCard(s *discordgo.Session, ic *discordgo.Intera
 		filter = "active"
 	}
 	var deferred bool
-	if fromComponent {
+	wrongChannel := c.requiresCommandChannel(ic.GuildID, ic.ChannelID, "jira")
+	if fromComponent && (!wrongChannel || isEphemeralUIMessage(ic)) {
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
-		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+		deferred = c.deferInteractionResponse(s, ic, ephemeral || wrongChannel)
+	}
+	if !deferred {
+		return
 	}
 	out, err := callUIAPI("jira_issues", map[string]any{"filter": filter})
 	if err == nil && uiBool(out, "fallback_to_agent") {
-		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "jira") {
-			embed, rows := buildWrongChannelEmbed("jira", c.policy.allowedChannelsHint("jira"))
-			c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
+		if wrongChannel {
+			c.offerCommandChannel(s, ic, user, "jira", fmt.Sprintf("/jira filter=%q", filter), nil, deferred)
 			return
 		}
 		c.ensureUIStore().setPendingCommand(ic.ChannelID, "jira")
@@ -931,25 +934,28 @@ func (c *DiscordChannel) showLarkCard(s *discordgo.Session, ic *discordgo.Intera
 		days = 7
 	}
 	var deferred bool
-	if fromComponent {
+	wrongChannel := c.requiresCommandChannel(ic.GuildID, ic.ChannelID, "lark")
+	if fromComponent && (!wrongChannel || isEphemeralUIMessage(ic)) {
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
-		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+		deferred = c.deferInteractionResponse(s, ic, ephemeral || wrongChannel)
+	}
+	if !deferred {
+		return
 	}
 	out, err := callUIAPI("lark_schedule", map[string]any{"date": date, "days": days})
 	if err == nil && uiBool(out, "fallback_to_agent") {
-		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "lark") {
-			embed, rows := buildWrongChannelEmbed("lark", c.policy.allowedChannelsHint("lark"))
-			c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
+		cmd := fmt.Sprintf("/lark days=%d", days)
+		if date != "" {
+			cmd = fmt.Sprintf("/lark date=%q days=%d", date, days)
+		}
+		if wrongChannel {
+			c.offerCommandChannel(s, ic, user, "lark", cmd, nil, deferred)
 			return
 		}
 		c.ensureUIStore().setPendingCommand(ic.ChannelID, "lark")
 		embed := uiEmbed("📅 Lịch học", fmt.Sprintf("Đang tải lịch học (%d ngày tới), kết quả sẽ hiển thị ngay tại kênh này.", days), uiColorPrimary, nil, "")
 		c.sendInteractionCard(s, ic, embed, ephemeral, deferred)
-		cmd := fmt.Sprintf("/lark days=%d", days)
-		if date != "" {
-			cmd = fmt.Sprintf("/lark date=%q days=%d", date, days)
-		}
 		c.dispatchSlashCommand(ic, user, cmd)
 		return
 	}

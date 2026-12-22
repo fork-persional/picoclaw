@@ -192,21 +192,6 @@ func buildControlHubCard(activeCategory string) (*discordgo.MessageEmbed, []disc
 	return embed, rows
 }
 
-func buildWrongChannelEmbed(cmdName, allowedHint string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
-	feature := friendlyCommandName(cmdName)
-	embed := uiEmbed(
-		"📍 Chuyển kênh để thực hiện",
-		fmt.Sprintf("Tính năng **%s** được phân luồng sử dụng tại %s để giữ kênh gọn gàng.\nBạn hãy chuyển sang kênh tương ứng hoặc mở Bảng điều khiển của kênh hiện tại.", feature, allowedHint),
-		uiColorWarn,
-		nil,
-		"Phân luồng kênh tự động",
-	)
-	rows := []discordgo.MessageComponent{
-		uiActionRow(uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.SecondaryButton)),
-	}
-	return embed, rows
-}
-
 func buildSecretRedactedAlertCard() (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
 	embed := uiEmbed(
 		"🔒 Đã tự động ẩn thông tin nhạy cảm",
@@ -269,7 +254,14 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 		if len(parts) < 2 {
 			return
 		}
-		c.openUIModal(s, ic, parts[1], parts[2:]...)
+		modal := parts[1]
+		if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, modal) {
+			c.offerCommandChannel(s, ic, user, modal, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User) {
+				c.openUIModal(s, ic, modal, parts[2:]...)
+			}, false)
+			return
+		}
+		c.openUIModal(s, ic, modal, parts[2:]...)
 		return
 
 	case "go":
@@ -277,10 +269,15 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 			return
 		}
 		targetCmd := parts[1]
-		forceEphemeral := ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, targetCmd)
-		if forceEphemeral && (targetCmd == "clear-chat" || targetCmd == "vps-start" || targetCmd == "vps-restart") {
-			embed, rows := buildWrongChannelEmbed(targetCmd, c.policy.allowedChannelsHint(targetCmd))
-			c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		forceEphemeral := c.requiresCommandChannel(ic.GuildID, ic.ChannelID, targetCmd)
+		if forceEphemeral && targetCmd == "clear-chat" {
+			c.offerCommandChannel(s, ic, user, targetCmd, "/clear", nil, false)
+			return
+		}
+		if forceEphemeral && !canPreviewCommand(targetCmd) {
+			c.offerCommandChannel(s, ic, user, targetCmd, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+				c.handleUIGoCommand(s, ic, user, targetCmd, false, parts[2:]...)
+			}, false)
 			return
 		}
 		c.handleUIGoCommand(s, ic, user, targetCmd, forceEphemeral, parts[2:]...)
@@ -291,9 +288,8 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 			return
 		}
 		targetCmd := parts[1]
-		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, targetCmd) {
-			embed, rows := buildWrongChannelEmbed(targetCmd, c.policy.allowedChannelsHint(targetCmd))
-			c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, targetCmd) {
+			c.offerCommandChannel(s, ic, user, targetCmd, "/"+targetCmd, nil, false)
 			return
 		}
 		c.ensureUIStore().setPendingCommand(ic.ChannelID, targetCmd)
@@ -392,6 +388,18 @@ func (c *DiscordChannel) defaultHubCategoryForChannel(channelID string) string {
 		return "memory"
 	default:
 		return "infra"
+	}
+}
+
+// These cards already support private previews from the dashboard.
+func canPreviewCommand(cmd string) bool {
+	switch cmd {
+	case "check-server", "ram", "services", "docker", "tunnels", "np-status", "np-metrics", "np-audit",
+		"np-logs", "vps-boot-history", "quota", "yt-list", "wl-stats", "wl-list", "memo-accounts",
+		"memo-list", "memo-read", "list-watch", "pr-review", "memory", "notes", "weather", "jira", "lark":
+		return true
+	default:
+		return false
 	}
 }
 

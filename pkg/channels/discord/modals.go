@@ -247,15 +247,10 @@ func buildBackupRestoreModal(target, tier, file, mode string, drop bool) (custom
 	return customID, title, rows
 }
 
-func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
+func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string, appData discordgo.ApplicationCommandInteractionData) bool {
 	if cmdName == "np-lock" {
 		c.handleNPLockCard(s, ic, user)
 		return true
-	}
-
-	var appData discordgo.ApplicationCommandInteractionData
-	if ic != nil && ic.Interaction != nil && ic.Type == discordgo.InteractionApplicationCommand {
-		appData = ic.ApplicationCommandData()
 	}
 
 	if cmdName == "sec-otp-request" {
@@ -630,7 +625,7 @@ func (c *DiscordChannel) deferInteractionResponse(s *discordgo.Session, ic *disc
 		return false
 	}
 	var flags discordgo.MessageFlags
-	if ephemeral {
+	if ephemeral || isEphemeralUIMessage(ic) {
 		flags = discordgo.MessageFlagsEphemeral
 	}
 	err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
@@ -650,8 +645,11 @@ func (c *DiscordChannel) finishInteractionResponse(s *discordgo.Session, ic *dis
 	if s == nil || ic == nil || ic.Interaction == nil {
 		return
 	}
+	components := c.withUIBack(ic, nil)
 	if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
-		Content: &content,
+		Content:         &content,
+		Components:      &components,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	}); err != nil {
 		logger.WarnCF("discord", "Failed to edit deferred interaction response", map[string]any{"error": err.Error()})
 	}
@@ -797,6 +795,7 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 				},
 			},
 		}
+		errComponents = c.withUIBack(ic, filterNonEmptyRows(errComponents...))
 		if deferred {
 			_, _ = s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
 				Content:    &errContent,
@@ -816,6 +815,7 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 	}
 
 	content, embeds, components := buildGoogleConnectCardPayload(out)
+	components = c.withUIBack(ic, filterNonEmptyRows(components...))
 	if deferred {
 		if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
 			Content:    &content,
@@ -840,12 +840,18 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
 	cid := ic.MessageComponentData().CustomID
 	switch {
+	case strings.HasPrefix(cid, uiBackPrefix):
+		c.restoreUIView(s, ic, user, strings.TrimPrefix(cid, uiBackPrefix))
+	case strings.HasPrefix(cid, uiTransferPrefix):
+		c.transferUICommand(s, ic, user, strings.TrimPrefix(cid, uiTransferPrefix), ic.MessageComponentData().Values)
+	case strings.HasPrefix(cid, uiResumePrefix):
+		c.resumeUICommand(s, ic, user, strings.TrimPrefix(cid, uiResumePrefix))
 	case strings.HasPrefix(cid, commandButtonPrefix):
 		c.handleCommandButton(s, ic, user, strings.TrimPrefix(cid, commandButtonPrefix))
 	case strings.HasPrefix(cid, "ui:"):
 		c.handleUIComponent(s, ic, user)
 	case strings.HasPrefix(cid, "yt-watch:"):
-		c.handleYouTubeWatchComponent(s, ic)
+		c.handleYouTubeWatchComponent(s, ic, user)
 	case cid == btnGoogleCustomClient:
 		customID, title, rows, ok := fxzModalSpec("google-custom-client")
 		if ok {

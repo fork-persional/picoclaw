@@ -2,7 +2,6 @@ package discord
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -85,11 +84,13 @@ func (c *DiscordChannel) handleCommandButton(s *discordgo.Session, ic *discordgo
 		c.respondInteractionText(s, ic, "Nút thao tác không hợp lệ.", true)
 		return
 	}
-	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, cmd) {
-		c.respondInteractionText(s, ic, fmt.Sprintf("Thao tác này chỉ dùng được tại %s.", c.policy.allowedChannelsHint(cmd)), true)
+	if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, cmd) {
+		c.offerCommandChannel(s, ic, user, cmd, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+			c.handleCommandButton(s, ic, user, cmd)
+		}, false)
 		return
 	}
-	if !c.maybeHandleSecretSlashCommand(s, ic, user, cmd) {
+	if !c.maybeHandleSecretSlashCommand(s, ic, user, cmd, discordgo.ApplicationCommandInteractionData{}) {
 		c.respondInteractionText(s, ic, "Thao tác này hiện không khả dụng.", true)
 	}
 }

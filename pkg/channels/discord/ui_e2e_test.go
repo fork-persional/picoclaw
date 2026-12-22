@@ -377,7 +377,7 @@ func newE2EMockInternalAPI(t *testing.T) *httptest.Server {
 				})
 			case "jira_detail":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ok": true,
+					"ok":     true,
 					"detail": map[string]any{"summary": "Nâng cấp Discord UI", "description_md": "Chi tiết task", "status": "In Progress", "priority": "High", "url": "https://jira.example.com/browse/EX-12"},
 				})
 			case "lark_schedule":
@@ -414,9 +414,9 @@ func newE2EMockInternalAPI(t *testing.T) *httptest.Server {
 		case "/internal/vault/google/oauth-start":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": true, "session_id": "0123456789abcdef0123456789abcdef",
-				"login_url": "https://google-connect.stephen.id.vn/oauth/google/go?sid=1",
-				"force_login_url": "https://google-connect.stephen.id.vn/oauth/google/go?sid=1&force=1",
-				"portal_url": "https://google-connect.stephen.id.vn/oauth/google?sid=1",
+				"login_url":        "https://google-connect.stephen.id.vn/oauth/google/go?sid=1",
+				"force_login_url":  "https://google-connect.stephen.id.vn/oauth/google/go?sid=1&force=1",
+				"portal_url":       "https://google-connect.stephen.id.vn/oauth/google?sid=1",
 				"has_default_json": true, "client_source": "default_json", "message": "Sẵn sàng",
 			})
 		case "/internal/vault/router/oauth-start":
@@ -765,5 +765,150 @@ func TestE2E_AllInteractiveComponentsAndModalsAndCommandButtons(t *testing.T) {
 		validator.reset()
 		ch.handleInteraction(sess, makeModalSubmitIC("ch-all", mc.cid, mc.fields))
 		assertInteractionCompleted(t, "modal:"+mc.cid, validator)
+	}
+}
+
+func TestE2E_BackRestoresJiraFilterWithoutCallingJira(t *testing.T) {
+	ch, sess, validator := newE2EDiscordHarness(t)
+	previousEmbed := uiEmbed("Jira · Cần làm", "Danh sách đã lọc", uiColorPrimary, nil, "")
+	previousRows := []discordgo.MessageComponent{
+		uiSelectMenuRow("ui:jira:detail", "Chọn công việc", []discordgo.SelectMenuOption{{Label: "LMS-1", Value: "LMS-1"}}),
+		uiActionRow(uiButton("ui:jira:todo", "Cần làm", discordgo.PrimaryButton)),
+	}
+	click := makeComponentIC("ch-vps", "ui:jira:all", nil, true)
+	click.Message.Embeds, click.Message.Components = []*discordgo.MessageEmbed{previousEmbed}, previousRows
+	ch.handleInteraction(sess, click)
+	calls := assertInteractionCompleted(t, "select Jira filter", validator)
+	back := findE2EComponentID(t, calls[len(calls)-1].Body, uiBackPrefix)
+
+	validator.reset()
+	ch.handleInteraction(sess, makeComponentIC("ch-vps", back, nil, true))
+	calls = assertInteractionCompleted(t, "return to filtered Jira list", validator)
+	if len(calls) != 1 || int(jsonNum(calls[0].Body["type"])) != int(discordgo.InteractionResponseUpdateMessage) {
+		t.Fatalf("Back should directly update the message with the previous view: %+v", calls)
+	}
+	data := calls[0].Body["data"].(map[string]any)
+	embeds := data["embeds"].([]any)
+	if title := embeds[0].(map[string]any)["title"]; title != previousEmbed.Title {
+		t.Fatalf("restored title %q, want %q", title, previousEmbed.Title)
+	}
+	findE2EComponentID(t, data, "ui:jira:todo")
+	findE2EComponentID(t, data, "ui:jira:detail")
+}
+
+func TestE2E_TransferMorningDispatchesOnceInSelectedChannel(t *testing.T) {
+	ch, sess, validator := newE2EDiscordHarness(t)
+	ch.policy.AllowedCommandsByChannel["ch-reports"] = []string{"morning"}
+	ch.policy.ProtectedChannels = map[string]string{"ch-reports": "#daily-report", "ch-all": "#lệnh"}
+	ch.policy.buildIndex()
+	addE2ETransferChannels(t, sess, "ch-all", "ch-reports")
+
+	button := makeComponentIC("ch-vps", "ui:ai:morning", nil, true)
+	button.Message.Content = "Bảng điều khiển · Báo cáo"
+	ch.handleInteraction(sess, button)
+	calls := assertInteractionCompleted(t, "morning in VPS", validator)
+	data := calls[0].Body["data"].(map[string]any)
+	transferID := findE2EComponentID(t, data, uiTransferPrefix)
+	transferToken, _, _ := strings.Cut(strings.TrimPrefix(transferID, uiTransferPrefix), ":")
+	transferID = findE2EComponentID(t, data, uiTransferPrefix+transferToken+":ch-reports")
+	findE2EComponentID(t, data, uiBackPrefix)
+	selectTransfer := makeComponentIC("ch-vps", transferID, nil, true)
+
+	validator.reset()
+	forged := makeComponentIC("ch-vps", uiTransferPrefix+transferToken+":ch-memo", nil, true)
+	ch.handleInteraction(sess, forged)
+	calls = assertInteractionCompleted(t, "reject unconfigured destination", validator)
+	if len(calls) != 1 {
+		t.Fatalf("a forged destination should be rejected before delivery: %+v", calls)
+	}
+
+	validator.reset()
+	ch.handleInteraction(sess, selectTransfer)
+	calls = assertInteractionCompleted(t, "transfer morning", validator)
+	if !strings.Contains(fmt.Sprint(calls[len(calls)-1].Body), "https://discord.com/channels/guild-1/ch-reports") {
+		t.Fatalf("missing a link to the selected destination: %+v", calls)
+	}
+	select {
+	case message := <-ch.bus.InboundChan():
+		if message.Content != "/morning" || message.Context.ChatID != "ch-reports" || message.Context.SenderID != "owner-1" {
+			t.Fatalf("unexpected forwarded command: %+v", message)
+		}
+	default:
+		t.Fatal("no command was forwarded")
+	}
+
+	ch.handleInteraction(sess, selectTransfer)
+	select {
+	case message := <-ch.bus.InboundChan():
+		t.Fatalf("duplicate command after replay: %+v", message)
+	default:
+	}
+}
+
+func TestE2E_TransferInteractiveCommandPreservesSlashOptions(t *testing.T) {
+	ch, sess, validator := newE2EDiscordHarness(t)
+	addE2ETransferChannels(t, sess, "ch-all", "ch-memo")
+	command := makeSlashIC("ch-vps", "memo-search")
+	command.Data = discordgo.ApplicationCommandInteractionData{
+		Name: "memo-search",
+		Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "account", Type: discordgo.ApplicationCommandOptionString, Value: "work"},
+		},
+	}
+	ch.handleInteraction(sess, command)
+	calls := assertInteractionCompleted(t, "memo search in VPS", validator)
+	transferID := findE2EComponentID(t, calls[0].Body["data"].(map[string]any), uiTransferPrefix)
+
+	validator.reset()
+	ch.handleInteraction(sess, makeComponentIC("ch-vps", transferID, nil, true))
+	calls = assertInteractionCompleted(t, "transfer memo search", validator)
+	var resumeID string
+	for _, call := range calls {
+		if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/channels/ch-all/messages") {
+			if strings.Contains(fmt.Sprint(call.Body), "work") {
+				t.Fatal("slash options exposed to the destination channel")
+			}
+			resumeID = findE2EComponentID(t, call.Body, uiResumePrefix)
+		}
+	}
+	if resumeID == "" {
+		t.Fatal("no continuation posted in the selected channel")
+	}
+
+	validator.reset()
+	ch.handleInteraction(sess, makeComponentIC("ch-all", resumeID, nil, false))
+	calls = assertInteractionCompleted(t, "resume memo search", validator)
+	if calls[0].Body["type"] != float64(discordgo.InteractionResponseModal) ||
+		calls[0].Body["data"].(map[string]any)["custom_id"] != "ui_modal:memo_search:work" {
+		t.Fatalf("wrong resume payload: %+v", calls)
+	}
+}
+
+func findE2EComponentID(t *testing.T, data map[string]any, prefix string) string {
+	t.Helper()
+	rows, _ := data["components"].([]any)
+	for _, row := range rows {
+		for _, component := range row.(map[string]any)["components"].([]any) {
+			if id, _ := component.(map[string]any)["custom_id"].(string); strings.HasPrefix(id, prefix) {
+				return id
+			}
+		}
+	}
+	t.Fatalf("missing component with ID prefix %q in %v", prefix, data)
+	return ""
+}
+
+func addE2ETransferChannels(t *testing.T, sess *discordgo.Session, channelIDs ...string) {
+	t.Helper()
+	guild := &discordgo.Guild{
+		ID: "guild-1", OwnerID: "owner-1",
+		Roles:   []*discordgo.Role{{ID: "guild-1", Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages}},
+		Members: []*discordgo.Member{{GuildID: "guild-1", User: &discordgo.User{ID: "bot-1"}}},
+	}
+	for _, id := range channelIDs {
+		guild.Channels = append(guild.Channels, &discordgo.Channel{ID: id, GuildID: guild.ID, Type: discordgo.ChannelTypeGuildText})
+	}
+	if err := sess.State.GuildAdd(guild); err != nil {
+		t.Fatal(err)
 	}
 }
