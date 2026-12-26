@@ -110,13 +110,16 @@ func callVaultInternalAPIWithTimeout(path string, payload any, timeout time.Dura
 		raw = plain
 	}
 	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
+	decodeErr := json.Unmarshal(raw, &out)
 	if resp.StatusCode >= 300 {
 		errMsg, _ := out["error"].(string)
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(string(raw))
 		}
 		return out, fmt.Errorf("%s", errMsg)
+	}
+	if decodeErr != nil || out == nil {
+		return nil, fmt.Errorf("phản hồi IPC không hợp lệ")
 	}
 	return out, nil
 }

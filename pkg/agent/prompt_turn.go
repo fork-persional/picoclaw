@@ -16,6 +16,9 @@ func promptBuildRequestForTurn(
 	media []string,
 	cfg *config.Config,
 ) PromptBuildRequest {
+	if handoff := ts.opts.Dispatch.DiscordHandoff; handoff != "" {
+		summary = strings.TrimSpace(summary + "\n\n" + handoff)
+	}
 	req := PromptBuildRequest{
 		History:           history,
 		Summary:           summary,

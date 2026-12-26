@@ -44,12 +44,17 @@ func recommendedCommandButtons(content string) []discordgo.MessageComponent {
 		for _, mention := range commandMention.FindAllString(line, -1) {
 			cmd := mention[strings.IndexByte(mention, '/')+1:]
 			label, supported := commandButtonLabels[cmd]
+			customID := commandButtonPrefix + cmd
+			if cmd == "yt-sync" {
+				label, supported = "Thử đồng bộ lại", true
+				customID = "ui:go:yt-sync"
+			}
 			if !supported || seen[cmd] {
 				continue
 			}
 			seen[cmd] = true
 			buttons = append(buttons, discordgo.Button{
-				Label: label, Style: discordgo.PrimaryButton, CustomID: commandButtonPrefix + cmd,
+				Label: label, Style: discordgo.PrimaryButton, CustomID: customID,
 			})
 			if len(buttons) == 5 {
 				return []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}

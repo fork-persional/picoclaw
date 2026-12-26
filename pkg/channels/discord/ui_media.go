@@ -10,43 +10,57 @@ import (
 
 const wavelinkWebURL = "https://wavelink-audio-app.zhost.education/home"
 
-func (c *DiscordChannel) handleMediaComponent(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User, parts []string, values []string) {
-	if len(parts) == 0 {
+func (c *DiscordChannel) handleMediaComponent(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, parts []string, values []string) {
+	if len(parts) < 2 {
+		c.respondInteractionText(s, ic, "Nút WaveLink đã cũ. Hãy mở lại bảng điều khiển.", true)
 		return
 	}
 	switch parts[0] {
 	case "yt":
-		if len(parts) < 2 {
-			return
-		}
 		switch parts[1] {
 		case "list":
 			c.showYouTubeListCard(s, ic, true, false)
+			return
 		case "unwatch_menu":
 			c.showYouTubeUnwatchPicker(s, ic, true, false)
+			return
 		case "unwatch_pick":
 			if len(values) == 1 {
-				c.runYouTubeUnwatchCard(s, ic, values[0], true)
+				if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, "yt-unwatch") {
+					c.offerCommandChannel(s, ic, user, "yt-unwatch", "", func(s *discordgo.Session, target *discordgo.InteractionCreate, _ *discordgo.User) {
+						c.runYouTubeUnwatchCard(s, target, values[0], false)
+					}, false)
+				} else {
+					c.runYouTubeUnwatchCard(s, ic, values[0], true)
+				}
+				return
 			}
 		case "sync":
 			force := len(parts) >= 3 && parts[2] == "force"
+			if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, "yt-sync") {
+				c.offerCommandChannel(s, ic, user, "yt-sync", "", func(s *discordgo.Session, target *discordgo.InteractionCreate, _ *discordgo.User) {
+					c.showYouTubeSyncCard(s, target, "", force, false, false)
+				}, false)
+				return
+			}
 			c.showYouTubeSyncCard(s, ic, "", force, true, false)
-		}
-	case "wl":
-		if len(parts) < 2 {
 			return
 		}
+	case "wl":
 		switch parts[1] {
 		case "stats":
 			c.showWaveLinkStatsCard(s, ic, true, false)
+			return
 		case "list":
 			search := ""
 			if len(parts) >= 3 {
 				search = parts[2]
 			}
 			c.showWaveLinkListCard(s, ic, search, true, false)
+			return
 		}
 	}
+	c.respondInteractionText(s, ic, "Không nhận được lựa chọn hợp lệ. Hãy mở lại bảng điều khiển.", true)
 }
 
 func (c *DiscordChannel) showYouTubeListCard(s *discordgo.Session, ic *discordgo.InteractionCreate, fromComponent, ephemeral bool) {
@@ -55,6 +69,9 @@ func (c *DiscordChannel) showYouTubeListCard(s *discordgo.Session, ic *discordgo
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
 		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	if !deferred {
+		return
 	}
 	out, err := callUIAPI("yt_list", nil)
 	if err != nil {
@@ -152,6 +169,9 @@ func (c *DiscordChannel) showYouTubeUnwatchPicker(s *discordgo.Session, ic *disc
 	} else {
 		deferred = c.deferInteractionResponse(s, ic, ephemeral)
 	}
+	if !deferred {
+		return
+	}
 	out, err := callUIAPI("yt_list", nil)
 	if err != nil {
 		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tải danh sách nguồn YouTube", err.Error()), ephemeral, deferred)
@@ -232,13 +252,40 @@ func (c *DiscordChannel) showYouTubeSyncCard(s *discordgo.Session, ic *discordgo
 	} else {
 		deferred = c.deferInteractionResponse(s, ic, ephemeral)
 	}
+	if !deferred {
+		return
+	}
+	retryID := "ui:media:yt:sync"
+	if forceRescan {
+		retryID += ":force"
+	}
+	c.sendInteractionCard(s, ic, uiEmbed("Đang xử lý yêu cầu đồng bộ",
+		"Chronos sẽ cập nhật thẻ này khi nhận được số liệu từ WaveLink.", uiColorPrimary, nil, ""), ephemeral, true)
 	out, err := callUIAPIWithTimeout("yt_sync", map[string]any{
 		"playlist":     playlist,
 		"force_rescan": forceRescan,
-	}, 150*time.Second)
+	}, 5*time.Minute+20*time.Second)
 	if err != nil {
-		c.sendInteractionCard(s, ic, uiErrorEmbed("Đồng bộ YouTube thất bại", err.Error()), ephemeral, deferred,
-			uiActionRow(uiButton("ui:media:yt:sync", "Thử đồng bộ lại", discordgo.PrimaryButton)))
+		if strings.Contains(err.Error(), "đang đồng bộ YouTube") {
+			// Older webhook bridges return the lease conflict as an HTTP error.
+			out = map[string]any{"status": "busy"}
+		} else {
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Chưa xác nhận được kết quả đồng bộ",
+				"Không nhận được kết quả từ máy chủ. Hãy thử lại để kiểm tra."), ephemeral, true,
+				uiActionRow(uiButton(retryID, "Thử đồng bộ lại", discordgo.PrimaryButton)))
+			return
+		}
+	}
+	c.showYouTubeSyncResult(s, ic, out, retryID, ephemeral)
+}
+
+func (c *DiscordChannel) showYouTubeSyncResult(s *discordgo.Session, ic *discordgo.InteractionCreate, out map[string]any, retryID string, ephemeral bool) {
+	status := uiStr(out, "status")
+	if status == "busy" {
+		embed := uiEmbed("Đang có lượt đồng bộ YouTube",
+			"Yêu cầu vừa rồi chưa khởi chạy. Hãy thử lại sau khi lượt hiện tại kết thúc.", uiColorWarn, nil, "")
+		c.sendInteractionCard(s, ic, embed, ephemeral, true,
+			uiActionRow(uiButton(retryID, "Thử đồng bộ lại", discordgo.PrimaryButton)))
 		return
 	}
 	scanned := uiInt(out, "playlists_scanned")
@@ -264,7 +311,7 @@ func (c *DiscordChannel) showYouTubeSyncCard(s *discordgo.Session, ic *discordgo
 			lines = append(lines, fmt.Sprintf("• **%s** — Đã có sẵn", uiOneLine(title, 80)))
 		case "failed":
 			lines = append(lines, fmt.Sprintf("• **%s** — Chưa nhập được", uiOneLine(title, 80)))
-		default:
+		case "imported":
 			if u := uiStr(m, "web_url"); u != "" {
 				lines = append(lines, fmt.Sprintf("• [%s](%s) — Đã nhập mới", uiOneLine(title, 80), u))
 			} else {
@@ -272,34 +319,47 @@ func (c *DiscordChannel) showYouTubeSyncCard(s *discordgo.Session, ic *discordgo
 			}
 		}
 	}
-	desc := "Không phát hiện video mới nào cần nhập thêm."
-	if len(lines) > 0 {
-		desc = strings.Join(lines, "\n")
-	} else if scanned == 0 {
-		desc = "Chưa có nguồn YouTube nào đang được theo dõi."
+	title, desc, color := "🎵 Kết quả đồng bộ YouTube → WaveLink", "Không phát hiện video mới cần nhập.", uiColorSuccess
+	warnings := len(uiSlice(out, "coverage_warnings"))
+	sourceErrors := len(uiSlice(out, "playlist_errors"))
+	switch {
+	case status == "timed_out":
+		title, desc, color = "Lượt đồng bộ hết thời gian", "Số liệu dưới đây chỉ gồm phần đã xác nhận.", uiColorWarn
+	case status == "failed" || (status == "" && !uiBool(out, "ok")):
+		title, desc, color = "Chưa hoàn tất đồng bộ", "Số liệu dưới đây chỉ gồm phần đã xác nhận.", uiColorWarn
+	case status == "partial" || warnings > 0 || sourceErrors > 0 || failed > 0:
+		title, desc, color = "Đồng bộ một phần", "Có lỗi nhập hoặc nguồn chưa được kiểm tra đầy đủ.", uiColorWarn
+	case pending > 0:
+		desc = "Còn video chờ lượt đồng bộ tiếp theo."
+	case status == "no_sources" || scanned == 0:
+		desc = "Chưa quét được nguồn YouTube nào."
+	case imported > 0:
+		desc = "WaveLink đã xác nhận các video mới được nhập."
 	}
-
-	color := uiColorSuccess
-	if failed > 0 {
-		color = uiColorWarn
+	if len(lines) > 0 {
+		desc += "\n\n" + strings.Join(lines, "\n")
 	}
 	fields := []*discordgo.MessageEmbedField{
 		{Name: "Nguồn đã quét", Value: fmt.Sprintf("**%d** nguồn", scanned), Inline: true},
 		{Name: "Đã nhập mới", Value: fmt.Sprintf("**%d** bài", imported), Inline: true},
 		{Name: "Đã có sẵn", Value: fmt.Sprintf("**%d** bài", dups), Inline: true},
 	}
-	if pending > 0 || failed > 0 {
+	if pending > 0 || failed > 0 || sourceErrors > 0 || warnings > 0 {
 		fields = append(fields, &discordgo.MessageEmbedField{
 			Name:   "Ghi chú thêm",
-			Value:  fmt.Sprintf("Đang chờ lượt sau: **%d** · Lỗi: **%d**", pending, failed),
+			Value:  fmt.Sprintf("Đã biết đang chờ: **%d** · Lỗi nhập: **%d** · Lỗi nguồn: **%d** · Cảnh báo phạm vi: **%d**", pending, failed, sourceErrors, warnings),
 			Inline: false,
 		})
 	}
 
-	embed := uiEmbed("🎵 Kết quả đồng bộ YouTube → WaveLink", desc, color, fields, "Hoàn tất đồng bộ vào thư viện WaveLink")
-	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, uiActionRow(
-		uiButton("ui:media:yt:sync", "Đồng bộ lại", discordgo.PrimaryButton),
-		uiButton("ui:media:yt:sync:force", "Quét lại toàn bộ", discordgo.SecondaryButton),
+	embed := uiEmbed(title, desc, color, fields, "")
+	rescanID, rescanLabel := "ui:media:yt:sync:force", "Quét lại toàn bộ"
+	if retryID == rescanID {
+		rescanID, rescanLabel = "ui:media:yt:sync", "Đồng bộ thông thường"
+	}
+	c.sendInteractionCard(s, ic, embed, ephemeral, true, uiActionRow(
+		uiButton(retryID, "Thử đồng bộ lại", discordgo.PrimaryButton),
+		uiButton(rescanID, rescanLabel, discordgo.SecondaryButton),
 		uiButton("ui:media:yt:list", "Nguồn theo dõi", discordgo.SecondaryButton),
 		uiLinkButton("Mở WaveLink", webURL),
 	))
@@ -311,6 +371,9 @@ func (c *DiscordChannel) showWaveLinkStatsCard(s *discordgo.Session, ic *discord
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
 		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	if !deferred {
+		return
 	}
 	out, err := callUIAPI("wl_stats", nil)
 	if err != nil {
@@ -359,6 +422,9 @@ func (c *DiscordChannel) showWaveLinkListCard(s *discordgo.Session, ic *discordg
 		deferred = c.deferComponentUpdate(s, ic)
 	} else {
 		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	if !deferred {
+		return
 	}
 	out, err := callUIAPI("wl_list", map[string]any{"search": search, "limit": 10})
 	if err != nil {
@@ -464,6 +530,9 @@ func extractWaveLinkAudioSlice(data any) []any {
 
 func (c *DiscordChannel) runWaveLinkImportCard(s *discordgo.Session, ic *discordgo.InteractionCreate, rawURL string) {
 	deferred := c.deferInteractionResponse(s, ic, false)
+	if !deferred {
+		return
+	}
 	out, err := callUIAPIWithTimeout("wl_import", map[string]any{"url": rawURL}, 60*time.Second)
 	if err != nil {
 		c.sendInteractionCard(s, ic, uiErrorEmbed("Nhập video vào WaveLink thất bại", err.Error()), false, deferred,

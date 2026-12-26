@@ -912,3 +912,46 @@ func addE2ETransferChannels(t *testing.T, sess *discordgo.Session, channelIDs ..
 		t.Fatal(err)
 	}
 }
+
+func TestE2E_WaveLinkSyncBusyThenRetryKeepsForceRescan(t *testing.T) {
+	ch, sess, validator := newE2EDiscordHarness(t)
+	var actions []bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Action string `json:"action"`
+			Force  bool   `json:"force_rescan"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Action != "yt_sync" {
+			t.Errorf("unexpected action %q", in.Action)
+		}
+		actions = append(actions, in.Force)
+		w.Header().Set("Content-Type", "application/json")
+		if len(actions) == 1 {
+			_, _ = io.WriteString(w, `{"status":"busy"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"partial","playlists_scanned":1,"imported_count":2,"pending_remaining":3,"coverage_warnings":["incomplete"]}`)
+	}))
+	defer api.Close()
+	t.Setenv("FXZ_VAULT_API_URL", api.URL)
+
+	ch.handleInteraction(sess, makeComponentIC("ch-all", "ui:media:yt:sync:force", nil, false))
+	calls := assertInteractionCompleted(t, "sync during active job", validator)
+	payload := calls[len(calls)-1].Body
+	retry := findE2EComponentID(t, payload, "ui:media:yt:sync:force")
+	if !strings.Contains(fmt.Sprint(payload), "Đang có lượt đồng bộ") {
+		t.Fatalf("contention was not shown as a running job: %v", payload)
+	}
+
+	validator.reset()
+	ch.handleInteraction(sess, makeComponentIC("ch-all", retry, nil, false))
+	calls = assertInteractionCompleted(t, "retry sync", validator)
+	payload = calls[len(calls)-1].Body
+	if len(actions) != 2 || !actions[0] || !actions[1] {
+		t.Fatalf("retry changed the run options: %v", actions)
+	}
+	if !strings.Contains(fmt.Sprint(payload), "Đồng bộ một phần") || strings.Contains(fmt.Sprint(payload), "Hoàn tất đồng bộ") {
+		t.Fatalf("partial result reported inaccurately: %v", payload)
+	}
+}

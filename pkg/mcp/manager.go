@@ -561,9 +561,14 @@ func (m *Manager) CallTool(
 
 	callCtx := ctx
 	var callCancel context.CancelFunc
-	if m.callToolTimeout > 0 {
+	timeout := m.callToolTimeout
+	if toolName == "yt_sync_now" && timeout > 0 {
+		// The WaveLink batch is bounded by the server at five minutes.
+		timeout = max(timeout, 5*time.Minute+20*time.Second)
+	}
+	if timeout > 0 {
 		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-			callCtx, callCancel = context.WithTimeout(ctx, m.callToolTimeout)
+			callCtx, callCancel = context.WithTimeout(ctx, timeout)
 			defer callCancel()
 		}
 	}

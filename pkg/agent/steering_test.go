@@ -730,6 +730,15 @@ func TestAgentLoop_Steering_InitialPoll(t *testing.T) {
 }
 
 func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
+	for _, channel := range []string{"test", "discord"} {
+		t.Run(channel, func(t *testing.T) {
+			testRunAutoContinuesLateSteeringMessage(t, channel)
+		})
+	}
+}
+
+func testRunAutoContinuesLateSteeringMessage(t *testing.T, channel string) {
+	t.Helper()
 	tmpDir, err := os.MkdirTemp("", "agent-test-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
@@ -764,7 +773,7 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 
 	first := bus.InboundMessage{
 		Context: bus.InboundContext{
-			Channel:  "test",
+			Channel:  channel,
 			ChatID:   "chat1",
 			ChatType: "direct",
 			SenderID: "user1",
@@ -773,7 +782,7 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 	}
 	late := bus.InboundMessage{
 		Context: bus.InboundContext{
-			Channel:  "test",
+			Channel:  channel,
 			ChatID:   "chat1",
 			ChatType: "direct",
 			SenderID: "user1",
@@ -797,6 +806,18 @@ func TestAgentLoop_Run_AutoContinuesLateSteeringMessage(t *testing.T) {
 		t.Fatalf("publish late inbound: %v", err)
 	}
 
+	key := al.assignDiscordSession(bus.NormalizeInboundMessage(first), time.Now())
+	scope, _, ok := al.resolveSteeringTarget(key)
+	if !ok {
+		t.Fatal("no steering target")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for al.pendingSteeringCountForScope(scope) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if al.pendingSteeringCountForScope(scope) == 0 {
+		t.Fatal("incoming follow-up did not join the active turn")
+	}
 	close(provider.releaseFirstCall)
 
 	subCtx, subCancel := context.WithTimeout(context.Background(), 5*time.Second)
