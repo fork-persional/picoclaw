@@ -112,7 +112,8 @@ func (c *FeishuChannel) Start(ctx context.Context) error {
 	}
 
 	dispatcher := larkdispatcher.NewEventDispatcher(c.config.VerificationToken.String(), c.config.EncryptKey.String()).
-		OnP2MessageReceiveV1(c.handleMessageReceive)
+		OnP2MessageReceiveV1(c.handleMessageReceive).
+		OnP2CardActionTrigger(c.handleCardAction)
 
 	runCtx, cancel := context.WithCancel(ctx)
 
@@ -201,10 +202,10 @@ func (c *FeishuChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 	if isToolFeedback {
 		sendContent = channels.InitialAnimatedToolFeedbackContent(msg.Content)
 	}
-	cardContent, err := buildMarkdownCard(sendContent)
+	cardContent, err := buildStyledCard(sendContent)
 	if err != nil {
-		// If card build fails, fall back to plain text
-		msgID, sendErr := c.sendText(ctx, msg.ChatID, sendContent)
+		// If card build fails, fall back to clean plain text (no raw "**" markers).
+		msgID, sendErr := c.sendText(ctx, msg.ChatID, stripMarkdownForPlainText(sendContent))
 		if sendErr != nil {
 			return nil, sendErr
 		}
@@ -238,8 +239,8 @@ func (c *FeishuChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]st
 			"error":   errMsg,
 		})
 
-		// Second attempt: fall back to plain text message
-		msgID, textErr := c.sendText(ctx, msg.ChatID, sendContent)
+		// Second attempt: fall back to clean plain text (no raw "**" markers)
+		msgID, textErr := c.sendText(ctx, msg.ChatID, stripMarkdownForPlainText(sendContent))
 		if textErr == nil {
 			if isToolFeedback {
 				c.RecordToolFeedbackMessage(msg.ChatID, msgID, msg.Content)
@@ -271,7 +272,7 @@ func (c *FeishuChannel) patchCardRaw(ctx context.Context, messageID, content str
 }
 
 func (c *FeishuChannel) editMessageRaw(ctx context.Context, messageID, content string) error {
-	cardContent, err := buildMarkdownCard(content)
+	cardContent, err := buildStyledCard(content)
 	if err != nil {
 		return fmt.Errorf("feishu edit: card build failed: %w", err)
 	}
@@ -814,6 +815,10 @@ func (c *FeishuChannel) handleMessageReceive(ctx context.Context, event *larkim.
 		"root_id":    stringValue(message.RootId),
 		"thread_id":  stringValue(message.ThreadId),
 	})
+
+	if c.maybeHandleShortcut(ctx, chatID, content) {
+		return nil
+	}
 
 	inboundCtx := bus.InboundContext{
 		Channel:   "feishu",
