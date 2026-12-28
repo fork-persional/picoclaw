@@ -35,33 +35,126 @@ type uiPreviousView struct {
 	embeds         []*discordgo.MessageEmbed
 	components     []discordgo.MessageComponent
 	ephemeral      bool
+	isHub          bool
+	hubCat         string
+}
+
+func isHubRows(rows []discordgo.MessageComponent) bool {
+	for _, r := range rows {
+		ar, ok := r.(discordgo.ActionsRow)
+		if !ok {
+			continue
+		}
+		for _, child := range ar.Components {
+			if sm, ok := child.(discordgo.SelectMenu); ok && sm.CustomID == "ui:hub:cat" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractHubCategory(embeds []*discordgo.MessageEmbed, rows []discordgo.MessageComponent) (string, bool) {
+	hubMatched := isHubRows(rows)
+	if !hubMatched {
+		for _, e := range embeds {
+			if e != nil && strings.Contains(e.Title, "Bảng điều khiển trung tâm") {
+				hubMatched = true
+				break
+			}
+		}
+	}
+	if !hubMatched {
+		return "", false
+	}
+	for _, r := range rows {
+		ar, ok := r.(discordgo.ActionsRow)
+		if !ok {
+			continue
+		}
+		for _, child := range ar.Components {
+			sm, ok := child.(discordgo.SelectMenu)
+			if !ok || sm.CustomID != "ui:hub:cat" {
+				continue
+			}
+			for _, opt := range sm.Options {
+				if opt.Default && opt.Value != "" {
+					return opt.Value, true
+				}
+			}
+		}
+	}
+	return "", true
+}
+
+func findExistingBackToken(rows []discordgo.MessageComponent) string {
+	for _, r := range rows {
+		ar, ok := r.(discordgo.ActionsRow)
+		if !ok {
+			continue
+		}
+		for _, child := range ar.Components {
+			if b, ok := child.(discordgo.Button); ok && strings.HasPrefix(b.CustomID, uiBackPrefix) {
+				return strings.TrimPrefix(b.CustomID, uiBackPrefix)
+			}
+		}
+	}
+	return ""
 }
 
 func (c *DiscordChannel) withUIBack(ic *discordgo.InteractionCreate, rows []discordgo.MessageComponent) []discordgo.MessageComponent {
 	if ic.Message == nil || (ic.Type != discordgo.InteractionMessageComponent && ic.Type != discordgo.InteractionModalSubmit) {
 		return rows
 	}
-	button := uiButton(uiBackPrefix, "← Quay lại", discordgo.SecondaryButton)
+	// Never append a Back button onto the main Control Hub dashboard itself.
+	if isHubRows(rows) {
+		return rows
+	}
+
 	user := ic.User
 	if ic.Member != nil && ic.Member.User != nil {
 		user = ic.Member.User
 	}
-	if user != nil && (ic.Message.Content != "" || len(ic.Message.Embeds) > 0 || len(ic.Message.Components) > 0) {
-		view := uiPreviousView{
-			owner: user.ID, channel: ic.ChannelID, content: ic.Message.Content,
-			embeds: ic.Message.Embeds, components: ic.Message.Components, ephemeral: isEphemeralUIMessage(ic),
+
+	button := uiButton(uiBackPrefix, "← Quay lại", discordgo.SecondaryButton)
+	if user != nil {
+		if hubCat, isHub := extractHubCategory(ic.Message.Embeds, ic.Message.Components); isHub {
+			if hubCat == "" {
+				hubCat = c.defaultHubCategoryForChannel(ic.ChannelID)
+			}
+			view := uiPreviousView{
+				owner: user.ID, channel: ic.ChannelID, ephemeral: isEphemeralUIMessage(ic),
+				isHub: true, hubCat: hubCat,
+			}
+			token := c.ensureUIStore().putDraft("ui-back", map[string]any{"view": view})
+			button.CustomID = uiBackPrefix + token
+			button.Label = "← Trang chính"
+		} else if existingTok := findExistingBackToken(ic.Message.Components); existingTok != "" {
+			if entry, ok := c.ensureUIStore().getDraft(existingTok); ok {
+				if prev, pok := entry.Data["view"].(uiPreviousView); pok && prev.isHub && prev.owner == user.ID && prev.channel == ic.ChannelID {
+					// Keep Back pinned straight to the root Control Hub instead of chaining tab-by-tab.
+					button.CustomID = uiBackPrefix + existingTok
+					button.Label = "← Trang chính"
+				}
+			}
 		}
-		token := c.ensureUIStore().putDraft("ui-back", map[string]any{"view": view})
-		button.CustomID += token
+		if button.CustomID == uiBackPrefix && (ic.Message.Content != "" || len(ic.Message.Embeds) > 0 || len(ic.Message.Components) > 0) {
+			view := uiPreviousView{
+				owner: user.ID, channel: ic.ChannelID, content: ic.Message.Content,
+				embeds: ic.Message.Embeds, components: ic.Message.Components, ephemeral: isEphemeralUIMessage(ic),
+			}
+			token := c.ensureUIStore().putDraft("ui-back", map[string]any{"view": view})
+			button.CustomID = uiBackPrefix + token
+		}
 	}
 
-	// Replace the older fixed-destination Back buttons with the actual previous view.
+	// Replace the older fixed-destination Back buttons with the single Back/Home button.
 	clean := make([]discordgo.MessageComponent, 0, 5)
 	for _, component := range rows {
 		row := component.(discordgo.ActionsRow)
 		children := make([]discordgo.MessageComponent, 0, len(row.Components))
 		for _, child := range row.Components {
-			if b, ok := child.(discordgo.Button); ok && strings.HasPrefix(b.Label, "Quay lại") && b.Style != discordgo.LinkButton {
+			if b, ok := child.(discordgo.Button); ok && (strings.HasPrefix(b.Label, "Quay lại") || strings.Contains(b.Label, "Trang chính")) && b.Style != discordgo.LinkButton {
 				continue
 			}
 			children = append(children, child)
@@ -86,7 +179,7 @@ func (c *DiscordChannel) withUIBack(ic *discordgo.InteractionCreate, rows []disc
 func (c *DiscordChannel) restoreUIView(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, token string) {
 	entry, _ := c.ensureUIStore().getDraft(token)
 	view, ok := entry.Data["view"].(uiPreviousView)
-	// An expired view can always return to the local dashboard.
+	// An expired view or root Hub marker always re-renders a fresh Control Hub in place.
 	if !ok {
 		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
 		c.updateUIView(s, ic, "", []*discordgo.MessageEmbed{embed}, rows)
@@ -95,6 +188,15 @@ func (c *DiscordChannel) restoreUIView(s *discordgo.Session, ic *discordgo.Inter
 	if view.owner != user.ID || view.channel != ic.ChannelID ||
 		(view.ephemeral && !isEphemeralUIMessage(ic)) {
 		c.respondInteractionText(s, ic, "Bạn không có quyền mở giao diện này.", true)
+		return
+	}
+	if view.isHub {
+		cat := view.hubCat
+		if cat == "" {
+			cat = c.defaultHubCategoryForChannel(ic.ChannelID)
+		}
+		embed, rows := buildControlHubCard(cat)
+		c.updateUIView(s, ic, "", []*discordgo.MessageEmbed{embed}, rows)
 		return
 	}
 	c.updateUIView(s, ic, view.content, view.embeds, view.components)
