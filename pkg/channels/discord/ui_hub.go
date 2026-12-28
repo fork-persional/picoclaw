@@ -292,11 +292,12 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 		}
 		if forceEphemeral && !canPreviewCommand(targetCmd) {
 			c.offerCommandChannel(s, ic, user, targetCmd, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
-				c.handleUIGoCommand(s, ic, user, targetCmd, false, parts[2:]...)
+				c.handleUIGoCommand(s, ic, user, targetCmd, false, true, parts[2:]...)
 			}, false)
 			return
 		}
-		c.handleUIGoCommand(s, ic, user, targetCmd, forceEphemeral, parts[2:]...)
+		inPlace := !forceEphemeral || isEphemeralUIMessage(ic)
+		c.handleUIGoCommand(s, ic, user, targetCmd, forceEphemeral, inPlace, parts[2:]...)
 		return
 
 	case "ai":
@@ -425,8 +426,9 @@ func canPreviewCommand(cmd string) bool {
 	}
 }
 
-func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmd string, forceEphemeral bool, args ...string) {
+func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmd string, forceEphemeral, fromComponent bool, args ...string) {
 	eph := forceEphemeral
+	fromComp := fromComponent
 	switch cmd {
 	case "fxz":
 		cat := c.defaultHubCategoryForChannel(ic.ChannelID)
@@ -434,115 +436,132 @@ func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.I
 			cat = args[0]
 		}
 		embed, rows := buildControlHubCard(cat)
+		if fromComp && ic.Message != nil {
+			c.updateUIView(s, ic, "", []*discordgo.MessageEmbed{embed}, rows)
+			return
+		}
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
 	case "clear-chat":
 		c.sendClearChatCard(s, ic, user, false)
 	case "vc-join", "vc-leave":
 		c.handleVoiceSlashCommand(s, ic, user, cmd)
 	case "check-server":
-		c.showServerVitalsCard(s, ic, "all", false, eph)
+		c.showServerVitalsCard(s, ic, "all", fromComp, eph)
 	case "ram":
-		c.showServerVitalsCard(s, ic, "ram", false, eph)
+		c.showServerVitalsCard(s, ic, "ram", fromComp, eph)
 	case "services":
-		c.showServerVitalsCard(s, ic, "services", false, eph)
+		c.showServerVitalsCard(s, ic, "services", fromComp, eph)
 	case "docker":
-		c.showServerVitalsCard(s, ic, "docker", false, eph)
+		c.showServerVitalsCard(s, ic, "docker", fromComp, eph)
 	case "tunnels":
-		c.showTunnelsCard(s, ic, false, eph)
+		c.showTunnelsCard(s, ic, fromComp, eph)
 	case "np-status":
-		c.showNPStatusCard(s, ic, false, eph)
+		c.showNPStatusCard(s, ic, fromComp, eph)
 	case "np-metrics":
-		c.showNPMetricsCard(s, ic, false, eph)
+		c.showNPMetricsCard(s, ic, fromComp, eph)
 	case "np-audit":
-		c.showNPAuditCard(s, ic, false, eph)
+		c.showNPAuditCard(s, ic, fromComp, eph)
 	case "np-logs":
 		target := ""
 		if len(args) > 0 {
 			target = args[0]
 		}
-		c.showNPLogsView(s, ic, target, 35, false, eph)
+		c.showNPLogsView(s, ic, target, 35, fromComp, eph)
 	case "vps-start":
-		c.showVPSControlPicker(s, ic, "start", false, eph)
+		c.showVPSControlPicker(s, ic, "start", fromComp, eph)
 	case "vps-restart":
-		c.showVPSControlPicker(s, ic, "restart", false, eph)
+		c.showVPSControlPicker(s, ic, "restart", fromComp, eph)
 	case "vps-boot-history":
-		c.showBootHistoryCard(s, ic, false, eph)
+		c.showBootHistoryCard(s, ic, fromComp, eph)
 	case "np-lock":
 		c.handleNPLockCard(s, ic, user)
 	case "sec-otp-request":
-		c.showOTPRequestPicker(s, ic, false)
+		c.showOTPRequestPicker(s, ic, fromComp)
 	case "backup-list":
-		c.showBackupListCard(s, ic, "all", "daily", false, true)
+		c.showBackupListCard(s, ic, "all", "daily", fromComp, true)
 	case "backup-restore":
-		c.showBackupRestoreStudio(s, ic, "wavelink", "daily", "verify_only", false, false)
+		c.showBackupRestoreStudio(s, ic, "wavelink", "daily", "verify_only", fromComp, false)
 	case "google-connect":
-		deferred := c.deferInteractionResponse(s, ic, true)
+		var deferred bool
+		if fromComp {
+			deferred = c.deferComponentUpdate(s, ic)
+		} else {
+			deferred = c.deferInteractionResponse(s, ic, true)
+		}
 		out, err := callVaultInternalAPI("/internal/vault/google/oauth-start", map[string]any{
 			"guild_id":   ic.GuildID,
 			"channel_id": ic.ChannelID,
 		})
 		c.finishGoogleConnectCard(s, ic, out, err, deferred)
 	case "quota":
-		c.showQuotaCard(s, ic, false, eph)
+		c.showQuotaCard(s, ic, fromComp, eph)
 	case "router-oauth":
-		c.showRouterOAuthPicker(s, ic, false)
+		c.showRouterOAuthPicker(s, ic, fromComp)
 	case "yt-watch", "yt-my-playlists":
-		if !c.deferInteractionResponse(s, ic, true) {
+		if fromComp {
+			if !c.deferComponentUpdate(s, ic) {
+				return
+			}
+		} else if !c.deferInteractionResponse(s, ic, true) {
 			return
 		}
 		c.showYouTubeWatchAccounts(s, ic, 0)
 	case "yt-unwatch":
-		c.showYouTubeUnwatchPicker(s, ic, false, eph)
+		c.showYouTubeUnwatchPicker(s, ic, fromComp, eph)
 	case "yt-list":
-		c.showYouTubeListCard(s, ic, false, eph)
+		c.showYouTubeListCard(s, ic, fromComp, eph)
 	case "yt-sync":
-		c.showYouTubeSyncCard(s, ic, "", false, false, eph)
+		c.showYouTubeSyncCard(s, ic, "", false, fromComp, eph)
 	case "wl-stats":
-		c.showWaveLinkStatsCard(s, ic, false, eph)
+		c.showWaveLinkStatsCard(s, ic, fromComp, eph)
 	case "wl-list":
-		c.showWaveLinkListCard(s, ic, "", false, eph)
+		c.showWaveLinkListCard(s, ic, "", fromComp, eph)
 	case "memo-accounts":
-		c.showMemoAccountsCard(s, ic, false, eph)
+		c.showMemoAccountsCard(s, ic, fromComp, eph)
 	case "memo-list":
-		c.showMemoListCard(s, ic, "", "", false, eph)
+		c.showMemoListCard(s, ic, "", "", fromComp, eph)
 	case "memo-read":
-		c.showMemoReadPicker(s, ic, "", false, eph)
+		c.showMemoReadPicker(s, ic, "", fromComp, eph)
 	case "cr-status":
-		c.showCloudreveStatusCard(s, ic, false, eph)
+		c.showCloudreveStatusCard(s, ic, fromComp, eph)
 	case "cr-ls":
 		p := "/"
 		if len(args) > 0 && args[0] != "" {
 			p = args[0]
 		}
-		c.showCloudreveListCard(s, ic, p, false, eph)
+		c.showCloudreveListCard(s, ic, p, fromComp, eph)
 	case "cr-shares":
-		c.showCloudreveSharesCard(s, ic, false, eph)
+		c.showCloudreveSharesCard(s, ic, fromComp, eph)
 	case "list-watch":
-		c.showWatchListCard(s, ic, false, eph)
+		c.showWatchListCard(s, ic, fromComp, eph)
 	case "unwatch-repo":
-		c.showUnwatchRepoPicker(s, ic, false, eph)
+		c.showUnwatchRepoPicker(s, ic, fromComp, eph)
 	case "unwatch-pr":
-		c.showUnwatchPRPicker(s, ic, false, eph)
+		c.showUnwatchPRPicker(s, ic, fromComp, eph)
 	case "pr-review":
-		c.showPRReviewPicker(s, ic, false, eph)
+		c.showPRReviewPicker(s, ic, fromComp, eph)
 	case "pr-limit":
-		c.showPRLimitCard(s, ic, false, eph)
+		c.showPRLimitCard(s, ic, fromComp, eph)
 	case "memory":
-		c.showMemoryCard(s, ic, "", false, eph)
+		c.showMemoryCard(s, ic, "", fromComp, eph)
 	case "forget":
-		c.showForgetMemoryPicker(s, ic, false, eph)
+		c.showForgetMemoryPicker(s, ic, fromComp, eph)
 	case "notes":
-		c.showNotesCard(s, ic, "", "", false, eph)
+		c.showNotesCard(s, ic, "", "", fromComp, eph)
 	case "weather":
-		c.showWeatherCard(s, ic, "", false, eph)
+		c.showWeatherCard(s, ic, "", fromComp, eph)
 	case "set-weather":
-		c.showSetWeatherPicker(s, ic, false)
+		c.showSetWeatherPicker(s, ic, fromComp)
 	case "jira":
-		c.showJiraCard(s, ic, user, "active", false, eph)
+		c.showJiraCard(s, ic, user, "active", fromComp, eph)
 	case "lark":
-		c.showLarkCard(s, ic, user, "", 1, false, eph)
+		c.showLarkCard(s, ic, user, "", 1, fromComp, eph)
 	default:
 		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
+		if fromComp && ic.Message != nil {
+			c.updateUIView(s, ic, "", []*discordgo.MessageEmbed{embed}, rows)
+			return
+		}
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
 	}
 }

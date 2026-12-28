@@ -649,9 +649,13 @@ func TestE2E_ControlHubAllCategoriesAllButtonsAndCrossChannelEphemeral(t *testin
 	validator.reset()
 	ch.handleInteraction(sess, makeComponentIC("ch-vps", "ui:go:memo-list", nil, true))
 	calls := assertInteractionCompleted(t, "cross-channel-hub:memo-list-in-vps", validator)
+	firstType := int(jsonNum(calls[0].Body["type"]))
 	firstData, _ := calls[0].Body["data"].(map[string]any)
-	if flags := int(jsonNum(firstData["flags"])); flags&int(discordgo.MessageFlagsEphemeral) == 0 {
-		t.Fatalf("expected cross-channel hub action to defer ephemerally, got flags=%d", flags)
+	// Either updates the already-ephemeral hub card in-place (type 6, preserves ephemeral flag)
+	// or defers a brand-new ephemeral message (type 5, flags=Ephemeral).
+	if firstType != int(discordgo.InteractionResponseDeferredMessageUpdate) &&
+		int(jsonNum(firstData["flags"]))&int(discordgo.MessageFlagsEphemeral) == 0 {
+		t.Fatalf("expected cross-channel hub action to stay ephemeral, got type=%d flags=%v", firstType, firstData["flags"])
 	}
 }
 
@@ -954,4 +958,69 @@ func TestE2E_WaveLinkSyncBusyThenRetryKeepsForceRescan(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(payload), "Đồng bộ một phần") || strings.Contains(fmt.Sprint(payload), "Hoàn tất đồng bộ") {
 		t.Fatalf("partial result reported inaccurately: %v", payload)
 	}
+}
+
+func TestE2E_HubNavigationStaysInPlaceAndBackJumpsHome(t *testing.T) {
+	ch, sess, validator := newE2EDiscordHarness(t)
+	hubEmbed, hubRows := buildControlHubCard("infra")
+
+	// 1. Click "Docker" from the ephemeral /fxz Control Hub -> must update in-place (NOT spawn a new message).
+	clickDocker := makeComponentIC("ch-vps", "ui:go:docker", nil, true)
+	clickDocker.Message.Embeds, clickDocker.Message.Components = []*discordgo.MessageEmbed{hubEmbed}, hubRows
+	ch.handleInteraction(sess, clickDocker)
+	calls := assertInteractionCompleted(t, "open docker from hub", validator)
+	if len(calls) < 1 || int(jsonNum(calls[0].Body["type"])) != int(discordgo.InteractionResponseDeferredMessageUpdate) {
+		t.Fatalf("clicking Docker on hub must update in-place (type 6), got: %+v", calls)
+	}
+	backAfterDocker := findE2EComponentID(t, calls[len(calls)-1].Body, uiBackPrefix)
+	if backAfterDocker == "" {
+		t.Fatal("expected back/home button after opening Docker")
+	}
+
+	// 2. Click "RAM & CPU" from Docker -> still stays in-place AND preserves the SAME root Hub back token.
+	validator.reset()
+	clickRAM := makeComponentIC("ch-vps", "ui:infra:vitals:ram", nil, true)
+	clickRAM.Message.Embeds = []*discordgo.MessageEmbed{uiEmbed("Ứng dụng Docker", "6/6", uiColorPrimary, nil, "")}
+	clickRAM.Message.Components = []discordgo.MessageComponent{uiActionRow(uiButton(backAfterDocker, "← Trang chính", discordgo.SecondaryButton))}
+	ch.handleInteraction(sess, clickRAM)
+	calls = assertInteractionCompleted(t, "switch docker -> ram", validator)
+	if len(calls) < 1 || int(jsonNum(calls[0].Body["type"])) != int(discordgo.InteractionResponseDeferredMessageUpdate) {
+		t.Fatalf("clicking RAM & CPU must update in-place, got: %+v", calls)
+	}
+	backAfterRAM := findE2EComponentID(t, calls[len(calls)-1].Body, uiBackPrefix)
+	if backAfterRAM != backAfterDocker {
+		t.Fatalf("expected back token to stay pinned to root Hub (%q), got %q", backAfterDocker, backAfterRAM)
+	}
+
+	// 3. Clicking "← Trang chính" ONCE jumps straight back to a freshly rendered Control Hub (NOT Docker).
+	validator.reset()
+	ch.handleInteraction(sess, makeComponentIC("ch-vps", backAfterRAM, nil, true))
+	calls = assertInteractionCompleted(t, "click home from ram", validator)
+	if len(calls) != 1 || int(jsonNum(calls[0].Body["type"])) != int(discordgo.InteractionResponseUpdateMessage) {
+		t.Fatalf("Back/Home should directly update the message with Control Hub: %+v", calls)
+	}
+	data := calls[0].Body["data"].(map[string]any)
+	embeds := data["embeds"].([]any)
+	title := embeds[0].(map[string]any)["title"].(string)
+	if !strings.Contains(title, "Bảng điều khiển trung tâm") {
+		t.Fatalf("expected fresh Control Hub title, got %q", title)
+	}
+	// Hub itself must NOT contain a nested Back button.
+	if strings.Contains(findOptionalE2EID(data, uiBackPrefix), uiBackPrefix) {
+		t.Fatal("Control Hub must not include a Back button")
+	}
+}
+
+func findOptionalE2EID(data map[string]any, prefix string) string {
+	comps, _ := data["components"].([]any)
+	for _, r := range comps {
+		rm, _ := r.(map[string]any)
+		for _, child := range rm["components"].([]any) {
+			cm, _ := child.(map[string]any)
+			if cid, ok := cm["custom_id"].(string); ok && strings.HasPrefix(cid, prefix) {
+				return cid
+			}
+		}
+	}
+	return ""
 }
