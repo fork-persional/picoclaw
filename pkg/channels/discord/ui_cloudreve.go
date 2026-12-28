@@ -44,8 +44,20 @@ func isCloudreveAuthError(err error) bool {
 		strings.Contains(l, "http 401")
 }
 
-// isCloudreveSaveIntent returns true when the message attached to a file in #kho-tai-lieu
-// clearly instructs saving/uploading rather than asking the AI to inspect, OCR, or summarize it.
+// cloudreveStageDir returns a staging directory shared between picoclaw and webhook-bridge
+// (bypassing systemd PrivateTmp=true on Linux while remaining temp-backed on dev machines).
+func cloudreveStageDir() string {
+	if envDir := strings.TrimSpace(os.Getenv("FXZ_CLOUDREVE_SHARED_STAGE_DIR")); envDir != "" {
+		return envDir
+	}
+	if st, err := os.Stat("/opt/harness-agent/data"); err == nil && st.IsDir() {
+		return "/opt/harness-agent/data/media/cloudreve-staging"
+	}
+	return filepath.Join(os.TempDir(), "fxz-staging")
+}
+
+// isCloudreveSaveIntent returns true when the message attached to a file (or replying to one)
+// clearly instructs saving/uploading/retrying rather than asking the AI to inspect, OCR, or summarize it.
 func isCloudreveSaveIntent(text string) bool {
 	l := strings.ToLower(strings.TrimSpace(text))
 	if l == "" {
@@ -56,7 +68,12 @@ func isCloudreveSaveIntent(text string) bool {
 			return false
 		}
 	}
-	for _, kw := range []string{"lưu", "luu", "save", "upload", "tải lên", "tai len", "cất vào", "cat vao", "bỏ vào kho", "bo vao kho", "đưa vào kho", "dua vao kho"} {
+	for _, kw := range []string{
+		"lưu", "luu", "save", "upload", "tải lên", "tai len",
+		"cất vào", "cat vao", "bỏ vào kho", "bo vao kho", "đưa vào kho", "dua vao kho",
+		"làm lại", "lam lai", "thử lại", "thu lai", "retry", "tải lại", "tai lai",
+		"lưu cái này", "luu cai nay", "cất cái này", "lưu tệp này", "lưu file này",
+	} {
 		if strings.Contains(l, kw) {
 			return true
 		}
@@ -540,16 +557,30 @@ func (c *DiscordChannel) runCloudreveRestore(s *discordgo.Session, ic *discordgo
 	))
 }
 
-// stageDiscordAttachmentsForCloudreve downloads attachments in #kho-tai-lieu to a bounded temp staging dir
-// and posts a confirmation + folder picker embed (TTL 15 min) instead of auto-uploading immediately.
-func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.MessageCreate) {
+// stageDiscordAttachmentsForCloudreve downloads attachments (from current message or replied-to message)
+// into the shared staging dir (bypassing PrivateTmp=true) and posts a 1-click confirmation card (TTL 15m).
+// When replying with save/retry intent to a text/embed-only message, it stages the message as Markdown.
+func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.MessageCreate, refMsg *discordgo.Message) {
 	crChan := strings.TrimSpace(os.Getenv("DISCORD_CLOUDREVE_CHANNEL_ID"))
-	if crChan == "" || m.ChannelID != crChan || len(m.Attachments) == 0 || c.session == nil {
+	if crChan == "" || m.ChannelID != crChan || c.session == nil {
 		return
 	}
-	stageDir := filepath.Join(os.TempDir(), "fxz-staging")
+	sourceMsg := m.Message
+	atts := m.Attachments
+	if len(atts) == 0 && refMsg != nil && len(refMsg.Attachments) > 0 {
+		sourceMsg = refMsg
+		atts = refMsg.Attachments
+	}
+	if len(atts) == 0 {
+		if refMsg == nil || !isCloudreveSaveIntent(m.Content) || (strings.TrimSpace(refMsg.Content) == "" && len(refMsg.Embeds) == 0) {
+			return
+		}
+		c.stageDiscordMessageTextForCloudreve(m, refMsg)
+		return
+	}
+	stageDir := cloudreveStageDir()
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
-		logger.WarnCF("discord", "Cannot create cloudreve staging dir", map[string]any{"error": err.Error()})
+		logger.WarnCF("discord", "Cannot create cloudreve staging dir", map[string]any{"dir": stageDir, "error": err.Error()})
 		return
 	}
 	connected := false
@@ -559,7 +590,7 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 		loginURL = cloudreveLoginURLFromStatus(st)
 	}
 	defaultDir := parseCloudreveTargetDirHint(m.Content)
-	for _, att := range m.Attachments {
+	for idx, att := range atts {
 		if int64(att.Size) > cloudreveStageMaxSize {
 			_, _ = c.session.ChannelMessageSendEmbed(m.ChannelID, uiErrorEmbed(
 				"Tệp vượt giới hạn tải qua Discord",
@@ -570,6 +601,7 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 		safeName := sanitizeStagingFilename(att.Filename)
 		tmpFile, err := os.CreateTemp(stageDir, "cr-*-"+safeName)
 		if err != nil {
+			logger.WarnCF("discord", "Failed creating cloudreve staging temp file", map[string]any{"dir": stageDir, "error": err.Error()})
 			continue
 		}
 		tmpPath := tmpFile.Name()
@@ -587,12 +619,15 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 		})
 
 		tok := c.ensureUIStore().putDraft("cr-upload", map[string]any{
-			"local_path": tmpPath,
-			"name":       att.Filename,
-			"size":       att.Size,
-			"dst":        defaultDir,
-			"connected":  connected,
-			"login_url":  loginURL,
+			"local_path":        tmpPath,
+			"name":              att.Filename,
+			"size":              att.Size,
+			"dst":               defaultDir,
+			"connected":         connected,
+			"login_url":         loginURL,
+			"source_channel_id": sourceMsg.ChannelID,
+			"source_message_id": sourceMsg.ID,
+			"attachment_index":  idx,
 		})
 		embed, rows := buildCloudreveUploadConfirmCard(tok, att.Filename, int64(att.Size), defaultDir, connected, loginURL)
 		if _, err := c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
@@ -603,6 +638,140 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 			logger.WarnCF("discord", "Failed sending cloudreve confirm card", map[string]any{"error": err.Error()})
 		}
 	}
+}
+
+func (c *DiscordChannel) stageDiscordMessageTextForCloudreve(m *discordgo.MessageCreate, refMsg *discordgo.Message) {
+	stageDir := cloudreveStageDir()
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		logger.WarnCF("discord", "Cannot create cloudreve staging dir", map[string]any{"dir": stageDir, "error": err.Error()})
+		return
+	}
+	md := formatQuotedDiscordMessageMarkdown(refMsg)
+	fileName := fmt.Sprintf("discord-note-%s.md", refMsg.ID)
+	tmpFile, err := os.CreateTemp(stageDir, "cr-msg-*-"+fileName)
+	if err != nil {
+		return
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.WriteString(md); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = tmpFile.Close()
+	time.AfterFunc(cloudreveStageTTL+1*time.Minute, func() { _ = os.Remove(tmpPath) })
+
+	connected := false
+	loginURL := cloudreveLoginURLFromStatus(nil)
+	if st, err := callUIAPI("cr_status", nil); err == nil {
+		connected = uiBool(st, "connected")
+		loginURL = cloudreveLoginURLFromStatus(st)
+	}
+	defaultDir := parseCloudreveTargetDirHint(m.Content)
+	tok := c.ensureUIStore().putDraft("cr-upload", map[string]any{
+		"local_path":        tmpPath,
+		"name":              fileName,
+		"size":              len(md),
+		"dst":               defaultDir,
+		"connected":         connected,
+		"login_url":         loginURL,
+		"source_channel_id": refMsg.ChannelID,
+		"source_message_id": refMsg.ID,
+		"save_text_as_md":   true,
+	})
+	embed, rows := buildCloudreveUploadConfirmCard(tok, fileName, int64(len(md)), defaultDir, connected, loginURL)
+	_, _ = c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
+		Embeds:     []*discordgo.MessageEmbed{embed},
+		Components: rows,
+		Reference:  m.Reference(),
+	})
+}
+
+func formatQuotedDiscordMessageMarkdown(ref *discordgo.Message) string {
+	var b strings.Builder
+	author := "unknown"
+	if ref.Author != nil && ref.Author.Username != "" {
+		author = ref.Author.Username
+	}
+	b.WriteString("# Tin nhắn Discord\n\n")
+	fmt.Fprintf(&b, "- **Tác giả:** %s\n", author)
+	fmt.Fprintf(&b, "- **Thời gian:** %s\n", ref.Timestamp.Format(time.RFC3339))
+	fmt.Fprintf(&b, "- **Message ID:** `%s`\n\n", ref.ID)
+	if strings.TrimSpace(ref.Content) != "" {
+		b.WriteString("## Nội dung\n\n")
+		b.WriteString(strings.TrimSpace(ref.Content))
+		b.WriteString("\n\n")
+	}
+	if len(ref.Embeds) > 0 {
+		b.WriteString("## Embeds\n\n")
+		for _, e := range ref.Embeds {
+			if e.Title != "" {
+				fmt.Fprintf(&b, "### %s\n", e.Title)
+			}
+			if e.Description != "" {
+				b.WriteString(e.Description + "\n")
+			}
+			if e.URL != "" {
+				fmt.Fprintf(&b, "Link: %s\n", e.URL)
+			}
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+// refetchDraftFromDiscord re-downloads a missing staged file directly from Discord's API
+// using the stored source message coordinates so clicks keep working even after service restarts.
+func (c *DiscordChannel) refetchDraftFromDiscord(entry *uiDraftEntry) (string, error) {
+	if c.session == nil || entry == nil {
+		return "", fmt.Errorf("không thể tải lại từ Discord")
+	}
+	srcChan := uiStr(entry.Data, "source_channel_id")
+	srcMsg := uiStr(entry.Data, "source_message_id")
+	if srcChan == "" || srcMsg == "" {
+		return "", fmt.Errorf("không có thông tin tin nhắn gốc trên Discord")
+	}
+	msg, err := c.session.ChannelMessage(srcChan, srcMsg)
+	if err != nil {
+		return "", fmt.Errorf("đọc lại tin nhắn Discord thất bại: %w", err)
+	}
+	stageDir := cloudreveStageDir()
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		return "", err
+	}
+	if uiBool(entry.Data, "save_text_as_md") {
+		md := formatQuotedDiscordMessageMarkdown(msg)
+		fileName := uiStr(entry.Data, "name")
+		tmpFile, err := os.CreateTemp(stageDir, "cr-msg-*-"+sanitizeStagingFilename(fileName))
+		if err != nil {
+			return "", err
+		}
+		tmpPath := tmpFile.Name()
+		if _, err := tmpFile.WriteString(md); err != nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		_ = tmpFile.Close()
+		return tmpPath, nil
+	}
+	idx := uiInt(entry.Data, "attachment_index")
+	if idx < 0 || idx >= len(msg.Attachments) {
+		return "", fmt.Errorf("tin nhắn gốc không còn tệp đính kèm thứ %d", idx)
+	}
+	att := msg.Attachments[idx]
+	tmpFile, err := os.CreateTemp(stageDir, "cr-*-"+sanitizeStagingFilename(att.Filename))
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	if err := downloadURLToFile(att.URL, tmpFile, cloudreveStageMaxSize); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	_ = tmpFile.Close()
+	return tmpPath, nil
 }
 
 func buildCloudreveUploadConfirmCard(token, filename string, size int64, selectedDir string, connected bool, loginURL string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
@@ -709,6 +878,15 @@ func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *d
 	}
 	if strings.TrimSpace(dst) == "" {
 		dst = "/"
+	}
+	if localPath == "" {
+		if refetched, rerr := c.refetchDraftFromDiscord(&entry); rerr == nil {
+			localPath = refetched
+		}
+	} else if _, serr := os.Stat(localPath); os.IsNotExist(serr) {
+		if refetched, rerr := c.refetchDraftFromDiscord(&entry); rerr == nil {
+			localPath = refetched
+		}
 	}
 
 	out, err := callUIAPI("cr_upload_local", map[string]any{

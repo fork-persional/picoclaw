@@ -30,8 +30,8 @@ func TestCloudreveUploadConfirmCardAndHelpers(t *testing.T) {
 }
 
 func TestCloudreveSaveIntentAndDirHint(t *testing.T) {
-	if !isCloudreveSaveIntent("lưu vào kho") || !isCloudreveSaveIntent("lưu") || !isCloudreveSaveIntent("upload giúp tôi") {
-		t.Fatal("expected explicit save captions to match")
+	if !isCloudreveSaveIntent("lưu vào kho") || !isCloudreveSaveIntent("lưu") || !isCloudreveSaveIntent("upload giúp tôi") || !isCloudreveSaveIntent("làm lại") || !isCloudreveSaveIntent("thử lại") {
+		t.Fatal("expected explicit save/retry captions to match")
 	}
 	if isCloudreveSaveIntent("đọc ảnh vận đơn này") || isCloudreveSaveIntent("lưu ảnh này là gì?") || isCloudreveSaveIntent("tóm tắt nội dung") {
 		t.Fatal("did not expect analysis/question captions to be suppressed")
@@ -44,5 +44,9 @@ func TestCloudreveSaveIntentAndDirHint(t *testing.T) {
 	}
 	if got := parseCloudreveTargetDirHint("lưu ở root"); got != "/" {
 		t.Fatalf("expected root hint '/', got %q", got)
+	}
+	t.Setenv("FXZ_CLOUDREVE_SHARED_STAGE_DIR", "/custom/shared/staging")
+	if got := cloudreveStageDir(); got != "/custom/shared/staging" {
+		t.Fatalf("expected env override staging dir, got %q", got)
 	}
 }
