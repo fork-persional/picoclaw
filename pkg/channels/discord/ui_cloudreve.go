@@ -7,11 +7,197 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
+
+type cloudreveBatchFile struct {
+	LocalPath       string
+	Name            string
+	Size            int64
+	SourceChannelID string
+	SourceMessageID string
+	AttachmentIndex int
+	SaveTextAsMD    bool
+}
+
+type activeCRBatchRef struct {
+	Token     string
+	ChannelID string
+	MessageID string
+	ExpiresAt time.Time
+}
+
+var (
+	activeCRBatchMu sync.Mutex
+	activeCRBatches = map[string]activeCRBatchRef{}
+)
+
+func crBatchSessionKey(channelID, userID string) string {
+	return channelID + ":" + userID
+}
+
+func getActiveCRBatch(key string) (activeCRBatchRef, bool) {
+	activeCRBatchMu.Lock()
+	defer activeCRBatchMu.Unlock()
+	ref, ok := activeCRBatches[key]
+	if !ok {
+		return activeCRBatchRef{}, false
+	}
+	if time.Now().After(ref.ExpiresAt) {
+		delete(activeCRBatches, key)
+		return activeCRBatchRef{}, false
+	}
+	return ref, true
+}
+
+func setActiveCRBatch(key string, ref activeCRBatchRef) {
+	activeCRBatchMu.Lock()
+	defer activeCRBatchMu.Unlock()
+	activeCRBatches[key] = ref
+}
+
+func clearActiveCRBatchByToken(token string) {
+	activeCRBatchMu.Lock()
+	defer activeCRBatchMu.Unlock()
+	for k, v := range activeCRBatches {
+		if v.Token == token {
+			delete(activeCRBatches, k)
+		}
+	}
+}
+
+func uiAnyInt64(m map[string]any, key string) int64 {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case int32:
+		return int64(v)
+	case uint64:
+		return int64(v)
+	case uint:
+		return int64(v)
+	case float64:
+		return int64(v)
+	case float32:
+		return int64(v)
+	default:
+		return 0
+	}
+}
+
+func cloudreveBatchFilesFromMaps(raw any) []cloudreveBatchFile {
+	slice, ok := raw.([]any)
+	if !ok {
+		typed, ok2 := raw.([]map[string]any)
+		if !ok2 {
+			return nil
+		}
+		out := make([]cloudreveBatchFile, 0, len(typed))
+		for _, m := range typed {
+			out = append(out, cloudreveBatchFile{
+				LocalPath:       uiStr(m, "local_path"),
+				Name:            uiStr(m, "name"),
+				Size:            uiAnyInt64(m, "size"),
+				SourceChannelID: uiStr(m, "source_channel_id"),
+				SourceMessageID: uiStr(m, "source_message_id"),
+				AttachmentIndex: int(uiAnyInt64(m, "attachment_index")),
+				SaveTextAsMD:    uiBool(m, "save_text_as_md"),
+			})
+		}
+		return out
+	}
+	out := make([]cloudreveBatchFile, 0, len(slice))
+	for _, r := range slice {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, cloudreveBatchFile{
+			LocalPath:       uiStr(m, "local_path"),
+			Name:            uiStr(m, "name"),
+			Size:            uiAnyInt64(m, "size"),
+			SourceChannelID: uiStr(m, "source_channel_id"),
+			SourceMessageID: uiStr(m, "source_message_id"),
+			AttachmentIndex: int(uiAnyInt64(m, "attachment_index")),
+			SaveTextAsMD:    uiBool(m, "save_text_as_md"),
+		})
+	}
+	return out
+}
+
+func cloudreveBatchFilesToMaps(files []cloudreveBatchFile) []map[string]any {
+	out := make([]map[string]any, 0, len(files))
+	for _, f := range files {
+		out = append(out, map[string]any{
+			"local_path":        f.LocalPath,
+			"name":              f.Name,
+			"size":              f.Size,
+			"source_channel_id": f.SourceChannelID,
+			"source_message_id": f.SourceMessageID,
+			"attachment_index":  f.AttachmentIndex,
+			"save_text_as_md":   f.SaveTextAsMD,
+		})
+	}
+	return out
+}
+
+func cloudreveDraftFiles(entry *uiDraftEntry) []cloudreveBatchFile {
+	if entry == nil {
+		return nil
+	}
+	if files := cloudreveBatchFilesFromMaps(entry.Data["files"]); len(files) > 0 {
+		return files
+	}
+	// Backward compatibility for single-file drafts created before batch support.
+	if name := uiStr(entry.Data, "name"); name != "" {
+		return []cloudreveBatchFile{{
+			LocalPath:       uiStr(entry.Data, "local_path"),
+			Name:            name,
+			Size:            uiAnyInt64(entry.Data, "size"),
+			SourceChannelID: uiStr(entry.Data, "source_channel_id"),
+			SourceMessageID: uiStr(entry.Data, "source_message_id"),
+			AttachmentIndex: int(uiAnyInt64(entry.Data, "attachment_index")),
+			SaveTextAsMD:    uiBool(entry.Data, "save_text_as_md"),
+		}}
+	}
+	return nil
+}
+
+func totalBatchSize(files []cloudreveBatchFile) int64 {
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	return total
+}
+
+func formatBatchFileListLines(files []cloudreveBatchFile, maxShow int) string {
+	if maxShow <= 0 {
+		maxShow = 12
+	}
+	var b strings.Builder
+	limit := len(files)
+	if limit > maxShow {
+		limit = maxShow
+	}
+	for i := 0; i < limit; i++ {
+		f := files[i]
+		fmt.Fprintf(&b, "%d. `%s` (%s)\n", i+1, uiOneLine(f.Name, 75), formatBytesHuman(f.Size))
+	}
+	if len(files) > maxShow {
+		fmt.Fprintf(&b, "_... và %d tệp khác trong cùng phiên_\n", len(files)-maxShow)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
 
 const (
 	cloudreveWebURL          = "https://cloudreve.stephen.id.vn"
@@ -590,12 +776,11 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 		loginURL = cloudreveLoginURLFromStatus(st)
 	}
 	defaultDir := parseCloudreveTargetDirHint(m.Content)
+	staged := make([]cloudreveBatchFile, 0, len(atts))
+	var skipped []string
 	for idx, att := range atts {
 		if int64(att.Size) > cloudreveStageMaxSize {
-			_, _ = c.session.ChannelMessageSendEmbed(m.ChannelID, uiErrorEmbed(
-				"Tệp vượt giới hạn tải qua Discord",
-				fmt.Sprintf("`%s` (%s) lớn hơn giới hạn 50 MB. Hãy tải trực tiếp qua Tailscale HTTPS: %s", att.Filename, formatBytesHuman(int64(att.Size)), cloudreveTailscaleURL),
-			))
+			skipped = append(skipped, fmt.Sprintf("`%s` (%s > 50 MB)", uiOneLine(att.Filename, 60), formatBytesHuman(int64(att.Size))))
 			continue
 		}
 		safeName := sanitizeStagingFilename(att.Filename)
@@ -618,25 +803,116 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 			_ = os.Remove(tmpPath)
 		})
 
-		tok := c.ensureUIStore().putDraft("cr-upload", map[string]any{
-			"local_path":        tmpPath,
-			"name":              att.Filename,
-			"size":              att.Size,
-			"dst":               defaultDir,
-			"connected":         connected,
-			"login_url":         loginURL,
-			"source_channel_id": sourceMsg.ChannelID,
-			"source_message_id": sourceMsg.ID,
-			"attachment_index":  idx,
+		staged = append(staged, cloudreveBatchFile{
+			LocalPath:       tmpPath,
+			Name:            att.Filename,
+			Size:            int64(att.Size),
+			SourceChannelID: sourceMsg.ChannelID,
+			SourceMessageID: sourceMsg.ID,
+			AttachmentIndex: idx,
 		})
-		embed, rows := buildCloudreveUploadConfirmCard(tok, att.Filename, int64(att.Size), defaultDir, connected, loginURL)
-		if _, err := c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
-			Embeds:     []*discordgo.MessageEmbed{embed},
-			Components: rows,
-			Reference:  m.Reference(),
-		}); err != nil {
-			logger.WarnCF("discord", "Failed sending cloudreve confirm card", map[string]any{"error": err.Error()})
+	}
+	if len(skipped) > 0 {
+		_, _ = c.session.ChannelMessageSendEmbed(m.ChannelID, uiErrorEmbed(
+			"Một số tệp vượt giới hạn 50 MB qua Discord",
+			strings.Join(skipped, "\n")+fmt.Sprintf("\n\nHãy tải trực tiếp qua Tailscale HTTPS: %s", cloudreveTailscaleURL),
+		))
+	}
+	if len(staged) == 0 {
+		return
+	}
+
+	userID := ""
+	if m.Author != nil {
+		userID = m.Author.ID
+	}
+	c.upsertCloudreveBatchConfirmCard(m, userID, staged, defaultDir, connected, loginURL)
+}
+
+func (c *DiscordChannel) upsertCloudreveBatchConfirmCard(m *discordgo.MessageCreate, userID string, newFiles []cloudreveBatchFile, defaultDir string, connected bool, loginURL string) {
+	sessionKey := crBatchSessionKey(m.ChannelID, userID)
+	store := c.ensureUIStore()
+
+	// Merge into an active unconfirmed batch in the same channel for the same user (handles mobile Discord splitting >10 photos across messages).
+	if userID != "" {
+		if ref, ok := getActiveCRBatch(sessionKey); ok {
+			if existing, dok := store.getDraft(ref.Token); dok {
+				merged := append(cloudreveDraftFiles(&existing), newFiles...)
+				dst := uiStr(existing.Data, "dst")
+				if strings.TrimSpace(dst) == "" {
+					dst = defaultDir
+				}
+				existing.Data["files"] = cloudreveBatchFilesToMaps(merged)
+				existing.Data["name"] = merged[0].Name
+				existing.Data["size"] = totalBatchSize(merged)
+				existing.Data["local_path"] = merged[0].LocalPath
+				existing.Data["dst"] = dst
+				existing.Data["connected"] = connected
+				existing.Data["login_url"] = loginURL
+				store.putDraftWithToken(ref.Token, "cr-upload", existing.Data)
+
+				embed, rows := buildCloudreveUploadBatchConfirmCard(ref.Token, merged, dst, connected, loginURL)
+				if ref.MessageID != "" {
+					if _, err := c.session.ChannelMessageEditComplex(&discordgo.MessageEdit{
+						Channel:    ref.ChannelID,
+						ID:         ref.MessageID,
+						Embeds:     &[]*discordgo.MessageEmbed{embed},
+						Components: &rows,
+					}); err == nil {
+						ref.ExpiresAt = time.Now().Add(cloudreveStageTTL)
+						setActiveCRBatch(sessionKey, ref)
+						return
+					}
+				}
+				sent, err := c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
+					Embeds:     []*discordgo.MessageEmbed{embed},
+					Components: rows,
+					Reference:  m.Reference(),
+				})
+				if err != nil {
+					logger.WarnCF("discord", "Failed sending merged cloudreve confirm card", map[string]any{"error": err.Error()})
+					return
+				}
+				setActiveCRBatch(sessionKey, activeCRBatchRef{
+					Token:     ref.Token,
+					ChannelID: sent.ChannelID,
+					MessageID: sent.ID,
+					ExpiresAt: time.Now().Add(cloudreveStageTTL),
+				})
+				return
+			}
 		}
+	}
+
+	tok := store.putDraft("cr-upload", map[string]any{
+		"files":             cloudreveBatchFilesToMaps(newFiles),
+		"local_path":        newFiles[0].LocalPath,
+		"name":              newFiles[0].Name,
+		"size":              totalBatchSize(newFiles),
+		"dst":               defaultDir,
+		"connected":         connected,
+		"login_url":         loginURL,
+		"source_channel_id": newFiles[0].SourceChannelID,
+		"source_message_id": newFiles[0].SourceMessageID,
+		"attachment_index":  newFiles[0].AttachmentIndex,
+	})
+	embed, rows := buildCloudreveUploadBatchConfirmCard(tok, newFiles, defaultDir, connected, loginURL)
+	sent, err := c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
+		Embeds:     []*discordgo.MessageEmbed{embed},
+		Components: rows,
+		Reference:  m.Reference(),
+	})
+	if err != nil {
+		logger.WarnCF("discord", "Failed sending cloudreve confirm card", map[string]any{"error": err.Error()})
+		return
+	}
+	if userID != "" {
+		setActiveCRBatch(sessionKey, activeCRBatchRef{
+			Token:     tok,
+			ChannelID: sent.ChannelID,
+			MessageID: sent.ID,
+			ExpiresAt: time.Now().Add(cloudreveStageTTL),
+		})
 	}
 }
 
@@ -668,23 +944,18 @@ func (c *DiscordChannel) stageDiscordMessageTextForCloudreve(m *discordgo.Messag
 		loginURL = cloudreveLoginURLFromStatus(st)
 	}
 	defaultDir := parseCloudreveTargetDirHint(m.Content)
-	tok := c.ensureUIStore().putDraft("cr-upload", map[string]any{
-		"local_path":        tmpPath,
-		"name":              fileName,
-		"size":              len(md),
-		"dst":               defaultDir,
-		"connected":         connected,
-		"login_url":         loginURL,
-		"source_channel_id": refMsg.ChannelID,
-		"source_message_id": refMsg.ID,
-		"save_text_as_md":   true,
-	})
-	embed, rows := buildCloudreveUploadConfirmCard(tok, fileName, int64(len(md)), defaultDir, connected, loginURL)
-	_, _ = c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
-		Embeds:     []*discordgo.MessageEmbed{embed},
-		Components: rows,
-		Reference:  m.Reference(),
-	})
+	userID := ""
+	if m.Author != nil {
+		userID = m.Author.ID
+	}
+	c.upsertCloudreveBatchConfirmCard(m, userID, []cloudreveBatchFile{{
+		LocalPath:       tmpPath,
+		Name:            fileName,
+		Size:            int64(len(md)),
+		SourceChannelID: refMsg.ChannelID,
+		SourceMessageID: refMsg.ID,
+		SaveTextAsMD:    true,
+	}}, defaultDir, connected, loginURL)
 }
 
 func formatQuotedDiscordMessageMarkdown(ref *discordgo.Message) string {
@@ -720,18 +991,16 @@ func formatQuotedDiscordMessageMarkdown(ref *discordgo.Message) string {
 	return b.String()
 }
 
-// refetchDraftFromDiscord re-downloads a missing staged file directly from Discord's API
+// refetchBatchFileFromDiscord re-downloads a missing staged file directly from Discord's API
 // using the stored source message coordinates so clicks keep working even after service restarts.
-func (c *DiscordChannel) refetchDraftFromDiscord(entry *uiDraftEntry) (string, error) {
-	if c.session == nil || entry == nil {
+func (c *DiscordChannel) refetchBatchFileFromDiscord(bf cloudreveBatchFile) (string, error) {
+	if c.session == nil {
 		return "", fmt.Errorf("không thể tải lại từ Discord")
 	}
-	srcChan := uiStr(entry.Data, "source_channel_id")
-	srcMsg := uiStr(entry.Data, "source_message_id")
-	if srcChan == "" || srcMsg == "" {
+	if bf.SourceChannelID == "" || bf.SourceMessageID == "" {
 		return "", fmt.Errorf("không có thông tin tin nhắn gốc trên Discord")
 	}
-	msg, err := c.session.ChannelMessage(srcChan, srcMsg)
+	msg, err := c.session.ChannelMessage(bf.SourceChannelID, bf.SourceMessageID)
 	if err != nil {
 		return "", fmt.Errorf("đọc lại tin nhắn Discord thất bại: %w", err)
 	}
@@ -739,10 +1008,9 @@ func (c *DiscordChannel) refetchDraftFromDiscord(entry *uiDraftEntry) (string, e
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return "", err
 	}
-	if uiBool(entry.Data, "save_text_as_md") {
+	if bf.SaveTextAsMD {
 		md := formatQuotedDiscordMessageMarkdown(msg)
-		fileName := uiStr(entry.Data, "name")
-		tmpFile, err := os.CreateTemp(stageDir, "cr-msg-*-"+sanitizeStagingFilename(fileName))
+		tmpFile, err := os.CreateTemp(stageDir, "cr-msg-*-"+sanitizeStagingFilename(bf.Name))
 		if err != nil {
 			return "", err
 		}
@@ -755,11 +1023,10 @@ func (c *DiscordChannel) refetchDraftFromDiscord(entry *uiDraftEntry) (string, e
 		_ = tmpFile.Close()
 		return tmpPath, nil
 	}
-	idx := uiInt(entry.Data, "attachment_index")
-	if idx < 0 || idx >= len(msg.Attachments) {
-		return "", fmt.Errorf("tin nhắn gốc không còn tệp đính kèm thứ %d", idx)
+	if bf.AttachmentIndex < 0 || bf.AttachmentIndex >= len(msg.Attachments) {
+		return "", fmt.Errorf("tin nhắn gốc không còn tệp đính kèm thứ %d", bf.AttachmentIndex)
 	}
-	att := msg.Attachments[idx]
+	att := msg.Attachments[bf.AttachmentIndex]
 	tmpFile, err := os.CreateTemp(stageDir, "cr-*-"+sanitizeStagingFilename(att.Filename))
 	if err != nil {
 		return "", err
@@ -775,6 +1042,10 @@ func (c *DiscordChannel) refetchDraftFromDiscord(entry *uiDraftEntry) (string, e
 }
 
 func buildCloudreveUploadConfirmCard(token, filename string, size int64, selectedDir string, connected bool, loginURL string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+	return buildCloudreveUploadBatchConfirmCard(token, []cloudreveBatchFile{{Name: filename, Size: size}}, selectedDir, connected, loginURL)
+}
+
+func buildCloudreveUploadBatchConfirmCard(token string, files []cloudreveBatchFile, selectedDir string, connected bool, loginURL string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
 	if strings.TrimSpace(selectedDir) == "" {
 		selectedDir = "/"
 	}
@@ -785,43 +1056,66 @@ func buildCloudreveUploadConfirmCard(token, filename string, size int64, selecte
 	for i := range opts {
 		opts[i].Default = (opts[i].Value == selectedDir)
 	}
+	count := len(files)
+	total := totalBatchSize(files)
+
 	saveLabel := "Lưu vào Cloudreve"
-	if selectedDir == "/" {
+	if count > 1 {
+		saveLabel = fmt.Sprintf("Lưu tất cả (%d tệp)", count)
+		if selectedDir == "/" {
+			saveLabel = fmt.Sprintf("Lưu tất cả %d tệp (/)", count)
+		}
+	} else if selectedDir == "/" {
 		saveLabel = "Lưu ngay (/)"
 	}
 
+	var listSection string
+	if count == 1 {
+		listSection = fmt.Sprintf("• **Tệp:** `%s` (%s)", uiOneLine(files[0].Name, 90), formatBytesHuman(files[0].Size))
+	} else {
+		listSection = fmt.Sprintf("• **Phiên gồm:** **%d tệp** (%s)\n%s", count, formatBytesHuman(total), formatBatchFileListLines(files, 12))
+	}
+
 	if !connected {
+		title := "🔐 Cần đăng nhập Cloudreve trước khi lưu"
+		if count > 1 {
+			title = fmt.Sprintf("🔐 Cần đăng nhập Cloudreve (%d tệp đang chờ)", count)
+		}
 		embed := uiEmbed(
-			"🔐 Cần đăng nhập Cloudreve trước khi lưu",
+			title,
 			fmt.Sprintf(
-				"• **Tệp đang chờ:** `%s` (%s)\n• **Đích lưu mặc định:** `%s`\n\nBấm **Đăng nhập Cloudreve** bên dưới để mở trang đăng nhập (tự quay lại Discord, không cần dán token). Xong rồi quay lại bấm **%s**.",
-				uiOneLine(filename, 90), formatBytesHuman(size), selectedDir, saveLabel,
+				"%s\n• **Đích lưu chung:** `%s`\n\nBấm **Đăng nhập Cloudreve** bên dưới để mở trang đăng nhập (tự quay lại Discord, không cần dán token). Xong rồi quay lại bấm **%s**.",
+				listSection, selectedDir, saveLabel,
 			),
 			uiColorWarn,
 			nil,
-			"File tạm được giữ 15 phút để bạn đăng nhập xong lưu ngay",
+			"Các tệp tạm được giữ chung 1 phiên trong 15 phút",
 		)
 		rows := []discordgo.MessageComponent{
-			uiSelectMenuRow("ui:cr:up_pick:"+token, "Đổi thư mục lưu...", opts),
+			uiSelectMenuRow("ui:cr:up_pick:"+token, "Đổi thư mục lưu chung...", opts),
 			uiActionRow(
 				uiLinkButton("Đăng nhập Cloudreve", loginURL),
 				uiButton("ui:cr:up_save:"+token, saveLabel, discordgo.SuccessButton),
 				uiButton("ui:modal:cr-up-custom:"+token, "Thư mục khác", discordgo.SecondaryButton),
-				uiButton("ui:cr:up_cancel:"+token, "Bỏ qua", discordgo.DangerButton),
+				uiButton("ui:cr:up_cancel:"+token, "Bỏ qua tất cả", discordgo.DangerButton),
 			),
 		}
 		return embed, rows
 	}
 
+	title := "☁️ Lưu tệp vào Cloudreve"
+	if count > 1 {
+		title = fmt.Sprintf("☁️ Phiên tải lên Cloudreve (%d tệp)", count)
+	}
 	embed := uiEmbed(
-		"☁️ Lưu tệp vào Cloudreve",
+		title,
 		fmt.Sprintf(
-			"• **Tệp:** `%s` (%s)\n• **Thư mục đích:** `%s`\n\nBấm **%s** để lưu luôn hoặc chọn thư mục khác từ menu bên dưới.",
-			uiOneLine(filename, 90), formatBytesHuman(size), selectedDir, saveLabel,
+			"%s\n• **Thư mục đích chung:** `%s`\n\nBấm **%s** để lưu cùng lúc tất cả tệp trong phiên, hoặc chọn thư mục khác từ menu bên dưới.",
+			listSection, selectedDir, saveLabel,
 		),
 		uiColorSky,
 		nil,
-		"File tạm sẽ tự xóa sau 15 phút nếu không xác nhận",
+		"Gửi thêm tệp cùng lúc sẽ gộp vào phiên này · Tự xóa tạm sau 15 phút",
 	)
 	btnRow := []discordgo.MessageComponent{
 		uiButton("ui:cr:up_save:"+token, saveLabel, discordgo.SuccessButton),
@@ -829,12 +1123,16 @@ func buildCloudreveUploadConfirmCard(token, filename string, size int64, selecte
 	if selectedDir != "/" {
 		btnRow = append(btnRow, uiButton("ui:cr:up_save_root:"+token, "Lưu ở root (/)", discordgo.PrimaryButton))
 	}
+	cancelLabel := "Bỏ qua"
+	if count > 1 {
+		cancelLabel = "Bỏ qua tất cả"
+	}
 	btnRow = append(btnRow,
 		uiButton("ui:modal:cr-up-custom:"+token, "Thư mục khác", discordgo.SecondaryButton),
-		uiButton("ui:cr:up_cancel:"+token, "Bỏ qua", discordgo.DangerButton),
+		uiButton("ui:cr:up_cancel:"+token, cancelLabel, discordgo.DangerButton),
 	)
 	rows := []discordgo.MessageComponent{
-		uiSelectMenuRow("ui:cr:up_pick:"+token, "Chọn thư mục lưu...", opts),
+		uiSelectMenuRow("ui:cr:up_pick:"+token, "Chọn thư mục lưu chung...", opts),
 		uiActionRow(btnRow...),
 	}
 	return embed, rows
@@ -857,9 +1155,10 @@ func (c *DiscordChannel) updateCloudreveUploadDraftDir(s *discordgo.Session, ic 
 			entry.Data["login_url"] = loginURL
 		}
 	}
+	files := cloudreveDraftFiles(&entry)
 	c.ensureUIStore().putDraftWithToken(token, "cr-upload", entry.Data)
 	deferred := c.deferComponentUpdate(s, ic)
-	embed, rows := buildCloudreveUploadConfirmCard(token, uiStr(entry.Data, "name"), int64(uiInt(entry.Data, "size")), dir, connected, loginURL)
+	embed, rows := buildCloudreveUploadBatchConfirmCard(token, files, dir, connected, loginURL)
 	c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
 }
 
@@ -870,8 +1169,12 @@ func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *d
 		return
 	}
 	deferred := c.deferComponentUpdate(s, ic)
-	localPath := uiStr(entry.Data, "local_path")
-	fileName := uiStr(entry.Data, "name")
+	files := cloudreveDraftFiles(&entry)
+	if len(files) == 0 {
+		clearActiveCRBatchByToken(token)
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Phiên trống", "Không có tệp nào để lưu."), false, deferred)
+		return
+	}
 	dst := uiStr(entry.Data, "dst")
 	if strings.TrimSpace(overrideDir) != "" {
 		dst = strings.TrimSpace(overrideDir)
@@ -879,63 +1182,125 @@ func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *d
 	if strings.TrimSpace(dst) == "" {
 		dst = "/"
 	}
-	if localPath == "" {
-		if refetched, rerr := c.refetchDraftFromDiscord(&entry); rerr == nil {
-			localPath = refetched
+
+	var succeeded []cloudreveBatchFile
+	var failed []cloudreveBatchFile
+	var failedMsgs []string
+	var webURL, tsURL string
+
+	for i, bf := range files {
+		localPath := bf.LocalPath
+		if localPath == "" {
+			if refetched, rerr := c.refetchBatchFileFromDiscord(bf); rerr == nil {
+				localPath = refetched
+			}
+		} else if _, serr := os.Stat(localPath); os.IsNotExist(serr) {
+			if refetched, rerr := c.refetchBatchFileFromDiscord(bf); rerr == nil {
+				localPath = refetched
+			}
 		}
-	} else if _, serr := os.Stat(localPath); os.IsNotExist(serr) {
-		if refetched, rerr := c.refetchDraftFromDiscord(&entry); rerr == nil {
-			localPath = refetched
+
+		out, err := callUIAPI("cr_upload_local", map[string]any{
+			"local_path": localPath,
+			"dst":        dst,
+			"name":       bf.Name,
+		})
+		if err != nil {
+			if isCloudreveAuthError(err) {
+				remaining := files[i:]
+				loginURL := uiStr(entry.Data, "login_url")
+				if st, serr := callUIAPI("cr_status", nil); serr == nil {
+					loginURL = cloudreveLoginURLFromStatus(st)
+				}
+				entry.Data["files"] = cloudreveBatchFilesToMaps(remaining)
+				entry.Data["dst"] = dst
+				entry.Data["connected"] = false
+				entry.Data["login_url"] = loginURL
+				c.ensureUIStore().putDraftWithToken(token, "cr-upload", entry.Data)
+				embed, rows := buildCloudreveUploadBatchConfirmCard(token, remaining, dst, false, loginURL)
+				c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
+				return
+			}
+			_ = os.Remove(localPath)
+			failed = append(failed, bf)
+			failedMsgs = append(failedMsgs, fmt.Sprintf("• `%s`: %s", uiOneLine(bf.Name, 60), uiOneLine(err.Error(), 90)))
+			continue
+		}
+		_ = os.Remove(localPath)
+		succeeded = append(succeeded, bf)
+		if webURL == "" {
+			webURL = uiStr(out, "web_url")
+		}
+		if tsURL == "" {
+			tsURL = uiStr(out, "tailscale_url")
 		}
 	}
 
-	out, err := callUIAPI("cr_upload_local", map[string]any{
-		"local_path": localPath,
-		"dst":        dst,
-		"name":       fileName,
-	})
-	if err != nil {
-		if isCloudreveAuthError(err) {
-			loginURL := uiStr(entry.Data, "login_url")
-			if st, serr := callUIAPI("cr_status", nil); serr == nil {
-				loginURL = cloudreveLoginURLFromStatus(st)
-			}
-			entry.Data["dst"] = dst
-			entry.Data["connected"] = false
-			entry.Data["login_url"] = loginURL
-			c.ensureUIStore().putDraftWithToken(token, "cr-upload", entry.Data)
-			embed, rows := buildCloudreveUploadConfirmCard(token, fileName, int64(uiInt(entry.Data, "size")), dst, false, loginURL)
-			c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
-			return
-		}
-		_ = os.Remove(localPath)
-		c.sendInteractionCard(s, ic, uiErrorEmbed("Tải lên Cloudreve thất bại", err.Error()), false, deferred)
-		return
-	}
-	_ = os.Remove(localPath)
-	webURL := uiStr(out, "web_url")
+	clearActiveCRBatchByToken(token)
 	if webURL == "" {
 		webURL = cloudreveWebURL
 	}
-	tsURL := uiStr(out, "tailscale_url")
 	if tsURL == "" {
 		tsURL = cloudreveTailscaleURL
 	}
-	fullPath := dst + "/" + fileName
-	if dst == "/" {
-		fullPath = "/" + fileName
+
+	if len(succeeded) == 0 {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Tải lên Cloudreve thất bại", strings.Join(failedMsgs, "\n")), false, deferred)
+		return
 	}
+
 	dirTok := c.ensureUIStore().putDraft("cr-dir", map[string]any{"path": dst})
-	fileTok := c.ensureUIStore().putDraft("cr-file", map[string]any{"path": fullPath})
-	embed := uiSuccessEmbed(
-		"Đã lưu vào Cloudreve",
-		fmt.Sprintf("• **Tệp:** `%s`\n• **Đường dẫn:** `%s`\n• File tạm đã được dọn sạch.", uiOneLine(fileName, 90), fullPath),
-		"Sẵn sàng mở trên Web hoặc qua Tailscale",
+	if len(succeeded) == 1 && len(failed) == 0 {
+		fileName := succeeded[0].Name
+		fullPath := dst + "/" + fileName
+		if dst == "/" {
+			fullPath = "/" + fileName
+		}
+		fileTok := c.ensureUIStore().putDraft("cr-file", map[string]any{"path": fullPath})
+		embed := uiSuccessEmbed(
+			"Đã lưu vào Cloudreve",
+			fmt.Sprintf("• **Tệp:** `%s`\n• **Đường dẫn:** `%s`\n• File tạm đã được dọn sạch.", uiOneLine(fileName, 90), fullPath),
+			"Sẵn sàng mở trên Web hoặc qua Tailscale",
+		)
+		c.sendInteractionCard(s, ic, embed, false, deferred,
+			uiActionRow(
+				uiButton("ui:cr:list:"+dirTok, "Mở thư mục", discordgo.PrimaryButton),
+				uiButton("ui:cr:del_ask:"+fileTok, "Xóa mềm", discordgo.DangerButton),
+				uiLinkButton("Mở Web", webURL),
+				uiLinkButton("Mở Tailscale", tsURL),
+			),
+		)
+		return
+	}
+
+	desc := fmt.Sprintf(
+		"• **Thư mục đích:** `%s`\n• **Thành công:** **%d/%d tệp** (%s)\n%s\n• Các file tạm đã được dọn sạch.",
+		dst, len(succeeded), len(files), formatBytesHuman(totalBatchSize(succeeded)), formatBatchFileListLines(succeeded, 12),
 	)
-	c.sendInteractionCard(s, ic, embed, false, deferred,
+	if len(failed) > 0 {
+		desc += fmt.Sprintf("\n\n**Thất bại (%d tệp):**\n%s", len(failed), strings.Join(failedMsgs, "\n"))
+		c.sendInteractionCard(s, ic, uiEmbed(
+			fmt.Sprintf("⚠️ Đã lưu %d/%d tệp vào Cloudreve", len(succeeded), len(files)),
+			desc,
+			uiColorWarn,
+			nil,
+			"Mở thư mục để kiểm tra các tệp đã lưu",
+		), false, deferred,
+			uiActionRow(
+				uiButton("ui:cr:list:"+dirTok, "Mở thư mục", discordgo.PrimaryButton),
+				uiLinkButton("Mở Web", webURL),
+				uiLinkButton("Mở Tailscale", tsURL),
+			),
+		)
+		return
+	}
+	c.sendInteractionCard(s, ic, uiSuccessEmbed(
+		fmt.Sprintf("Đã lưu %d/%d tệp vào Cloudreve", len(succeeded), len(files)),
+		desc,
+		"Tất cả tệp đã được lưu trong cùng một phiên",
+	), false, deferred,
 		uiActionRow(
 			uiButton("ui:cr:list:"+dirTok, "Mở thư mục", discordgo.PrimaryButton),
-			uiButton("ui:cr:del_ask:"+fileTok, "Xóa mềm", discordgo.DangerButton),
 			uiLinkButton("Mở Web", webURL),
 			uiLinkButton("Mở Tailscale", tsURL),
 		),
@@ -944,12 +1309,15 @@ func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *d
 
 func (c *DiscordChannel) cancelCloudreveUploadDraft(s *discordgo.Session, ic *discordgo.InteractionCreate, token string) {
 	if entry, ok := c.ensureUIStore().getDraft(token); ok {
-		if lp := uiStr(entry.Data, "local_path"); lp != "" {
-			_ = os.Remove(lp)
+		for _, bf := range cloudreveDraftFiles(&entry) {
+			if bf.LocalPath != "" {
+				_ = os.Remove(bf.LocalPath)
+			}
 		}
 	}
+	clearActiveCRBatchByToken(token)
 	deferred := c.deferComponentUpdate(s, ic)
-	c.sendInteractionCard(s, ic, uiEmbed("⏭️ Đã bỏ qua tải lên", "Tệp tạm đã được xóa khỏi máy chủ, không lưu vào Cloudreve.", 0x64748B, nil, "Hoàn tất"), false, deferred)
+	c.sendInteractionCard(s, ic, uiEmbed("⏭️ Đã bỏ qua phiên tải lên", "Toàn bộ tệp tạm trong phiên đã được xóa khỏi máy chủ, không lưu vào Cloudreve.", 0x64748B, nil, "Hoàn tất"), false, deferred)
 }
 
 func sanitizeStagingFilename(name string) string {
