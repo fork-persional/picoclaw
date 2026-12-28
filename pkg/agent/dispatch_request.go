@@ -11,6 +11,7 @@ import (
 // DispatchRequest is the normalized runtime input passed into the agent loop
 // after routing and session allocation have completed.
 type DispatchRequest struct {
+	DiscordHandoff string
 	SessionKey     string
 	SessionAliases []string
 	InboundContext *bus.InboundContext

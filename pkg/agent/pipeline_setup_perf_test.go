@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
@@ -156,62 +154,6 @@ func TestMemoryLearningIntent_NotHijackedByDailyReport(t *testing.T) {
 	}
 	if requiresPrimaryModel("chào bạn hôm nay thế nào") {
 		t.Fatalf("simple chat greeting should still allow light model routing")
-	}
-}
-
-func TestScopeInteractiveHistory_FreshVsFollowUp(t *testing.T) {
-	history := []providers.Message{
-		{Role: "user", Content: "cập nhật mới nhất là gì"},
-		{Role: "assistant", Content: "Xin lỗi về câu trước..."},
-		{Role: "user", Content: "hỏi cái khác"},
-		{Role: "assistant", Content: "Đây là câu trả lời khác"},
-		{Role: "tool", ToolCallID: "t1", Content: "tool output"},
-		{Role: "user", Content: "tin tiếp"},
-		{Role: "assistant", Content: "trả lời tiếp"},
-	}
-
-	// 1. Fresh standalone question on Discord drops stale history & summary cleanly.
-	freshTS := &turnState{
-		channel:     "discord",
-		chatID:      "1578771673031774328",
-		sessionKey:  "sk-discord",
-		userMessage: "cho tôi liệt kê thông tin về thư mục phone và các note liên quan",
-	}
-	got, cleared := scopeInteractiveHistory(freshTS, history)
-	if !cleared || len(got) != 0 {
-		t.Fatalf("expected fresh standalone turn to clear history, got len=%d cleared=%v", len(got), cleared)
-	}
-
-	// 2. Follow-up question keeps recent bounded slice without orphan tool message at start.
-	followTS := &turnState{
-		channel:     "discord",
-		chatID:      "1578771673031774328",
-		sessionKey:  "sk-discord",
-		userMessage: "chi tiết hơn về cái đó đi",
-	}
-	gotFollow, clearedFollow := scopeInteractiveHistory(followTS, history)
-	if !clearedFollow || len(gotFollow) == 0 || len(gotFollow) > 4 || gotFollow[0].Role == "tool" {
-		t.Fatalf("unexpected follow-up slice: len=%d cleared=%v firstRole=%v", len(gotFollow), clearedFollow, gotFollow)
-	}
-
-	// 3. Explicit Discord reply preserves follow-up context.
-	replyTS := &turnState{
-		channel:     "discord",
-		chatID:      "1578771673031774328",
-		sessionKey:  "sk-discord",
-		userMessage: "giải thích thêm",
-		opts:        processOptions{Dispatch: DispatchRequest{InboundContext: &bus.InboundContext{ReplyToMessageID: "msg-99"}}},
-	}
-	gotReply, clearedReply := scopeInteractiveHistory(replyTS, history)
-	if !clearedReply || len(gotReply) == 0 {
-		t.Fatalf("expected Discord reply to keep recent context, got len=%d cleared=%v", len(gotReply), clearedReply)
-	}
-
-	// 4. Non-Discord internal channels are left untouched.
-	cliTS := &turnState{channel: "cli", chatID: "local", sessionKey: "sk-cli", userMessage: "liệt kê"}
-	gotCLI, clearedCLI := scopeInteractiveHistory(cliTS, history)
-	if clearedCLI || len(gotCLI) != len(history) {
-		t.Fatalf("expected non-discord channel untouched, got len=%d cleared=%v", len(gotCLI), clearedCLI)
 	}
 }
 

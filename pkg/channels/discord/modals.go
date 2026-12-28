@@ -22,6 +22,7 @@ const (
 	modalNPSetPIN              = "fxz_modal_np_set_pin"
 	modalNPUnlock              = "fxz_modal_np_unlock"
 	modalMemoConnect           = "fxz_modal_memo_connect"
+	modalCRConnect             = "fxz_modal_cr_connect"
 	modalWLConnect             = "fxz_modal_wl_connect"
 	modalRouterAddKey          = "fxz_modal_router_add_key"
 	modalGoogleConnect         = "fxz_modal_google_connect"
@@ -110,13 +111,16 @@ func callVaultInternalAPIWithTimeout(path string, payload any, timeout time.Dura
 		raw = plain
 	}
 	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
+	decodeErr := json.Unmarshal(raw, &out)
 	if resp.StatusCode >= 300 {
 		errMsg, _ := out["error"].(string)
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(string(raw))
 		}
 		return out, fmt.Errorf("%s", errMsg)
+	}
+	if decodeErr != nil || out == nil {
+		return nil, fmt.Errorf("phản hồi IPC không hợp lệ")
 	}
 	return out, nil
 }
@@ -174,6 +178,12 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 			modalInputRow("provider", "Tên nhà cung cấp (groq, openrouter...)", "groq / openrouter / gemini / openai", true, 40),
 			modalInputRow("name", "Tên gợi nhớ tài khoản (tùy chọn)", "vd: groq-free-1", false, 60),
 			modalInputRow("api_key", "API Key bí mật (ẩn khỏi chat)", "gsk_... / sk-or-... / AIza...", true, 300),
+		}, true
+
+	case "cr-connect":
+		return modalCRConnect, "Kết nối Cloudreve (Mã hóa Vault)", []discordgo.MessageComponent{
+			modalInputRow("refresh_token", "Refresh Token Cloudreve", "Lấy từ phiên Cloudreve hoặc OAuth CLI", true, 1000),
+			modalInputRow("default_dir", "Thư mục mặc định", "/00-Inbox", false, 120),
 		}, true
 
 	case "google-custom-client":
@@ -247,15 +257,10 @@ func buildBackupRestoreModal(target, tier, file, mode string, drop bool) (custom
 	return customID, title, rows
 }
 
-func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string) bool {
+func (c *DiscordChannel) maybeHandleSecretSlashCommand(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string, appData discordgo.ApplicationCommandInteractionData) bool {
 	if cmdName == "np-lock" {
 		c.handleNPLockCard(s, ic, user)
 		return true
-	}
-
-	var appData discordgo.ApplicationCommandInteractionData
-	if ic != nil && ic.Interaction != nil && ic.Type == discordgo.InteractionApplicationCommand {
-		appData = ic.ApplicationCommandData()
 	}
 
 	if cmdName == "sec-otp-request" {
@@ -402,6 +407,11 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"alias":    vals["alias"],
 			"email":    vals["email"],
 			"password": vals["password"],
+		})
+	case modalCRConnect:
+		out, err = callVaultInternalAPI("/internal/vault/cloudreve/connect", map[string]string{
+			"refresh_token":      vals["refresh_token"],
+			"default_upload_dir": vals["default_dir"],
 		})
 	case modalWLConnect:
 		out, err = callVaultInternalAPI("/internal/vault/wavelink/connect", map[string]string{
@@ -630,7 +640,7 @@ func (c *DiscordChannel) deferInteractionResponse(s *discordgo.Session, ic *disc
 		return false
 	}
 	var flags discordgo.MessageFlags
-	if ephemeral {
+	if ephemeral || isEphemeralUIMessage(ic) {
 		flags = discordgo.MessageFlagsEphemeral
 	}
 	err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
@@ -650,8 +660,11 @@ func (c *DiscordChannel) finishInteractionResponse(s *discordgo.Session, ic *dis
 	if s == nil || ic == nil || ic.Interaction == nil {
 		return
 	}
+	components := c.withUIBack(ic, nil)
 	if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
-		Content: &content,
+		Content:         &content,
+		Components:      &components,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	}); err != nil {
 		logger.WarnCF("discord", "Failed to edit deferred interaction response", map[string]any{"error": err.Error()})
 	}
@@ -797,6 +810,7 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 				},
 			},
 		}
+		errComponents = c.withUIBack(ic, filterNonEmptyRows(errComponents...))
 		if deferred {
 			_, _ = s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
 				Content:    &errContent,
@@ -816,6 +830,7 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 	}
 
 	content, embeds, components := buildGoogleConnectCardPayload(out)
+	components = c.withUIBack(ic, filterNonEmptyRows(components...))
 	if deferred {
 		if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
 			Content:    &content,
@@ -840,12 +855,18 @@ func (c *DiscordChannel) finishGoogleConnectCard(s *discordgo.Session, ic *disco
 func (c *DiscordChannel) handleComponentInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
 	cid := ic.MessageComponentData().CustomID
 	switch {
+	case strings.HasPrefix(cid, uiBackPrefix):
+		c.restoreUIView(s, ic, user, strings.TrimPrefix(cid, uiBackPrefix))
+	case strings.HasPrefix(cid, uiTransferPrefix):
+		c.transferUICommand(s, ic, user, strings.TrimPrefix(cid, uiTransferPrefix), ic.MessageComponentData().Values)
+	case strings.HasPrefix(cid, uiResumePrefix):
+		c.resumeUICommand(s, ic, user, strings.TrimPrefix(cid, uiResumePrefix))
 	case strings.HasPrefix(cid, commandButtonPrefix):
 		c.handleCommandButton(s, ic, user, strings.TrimPrefix(cid, commandButtonPrefix))
 	case strings.HasPrefix(cid, "ui:"):
 		c.handleUIComponent(s, ic, user)
 	case strings.HasPrefix(cid, "yt-watch:"):
-		c.handleYouTubeWatchComponent(s, ic)
+		c.handleYouTubeWatchComponent(s, ic, user)
 	case cid == btnGoogleCustomClient:
 		customID, title, rows, ok := fxzModalSpec("google-custom-client")
 		if ok {

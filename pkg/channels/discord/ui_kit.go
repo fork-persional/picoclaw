@@ -90,6 +90,19 @@ func (s *discordUIStore) putDraft(kind string, data map[string]any) string {
 	return token
 }
 
+func (s *discordUIStore) putDraftWithToken(token, kind string, data map[string]any) {
+	if s == nil || strings.TrimSpace(token) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drafts[token] = uiDraftEntry{
+		Kind:      kind,
+		Data:      data,
+		ExpiresAt: time.Now().Add(uiDraftTTL),
+	}
+}
+
 func (s *discordUIStore) getDraft(token string) (uiDraftEntry, bool) {
 	if s == nil || strings.TrimSpace(token) == "" {
 		return uiDraftEntry{}, false
@@ -385,7 +398,7 @@ func (c *DiscordChannel) sendInteractionCard(s *discordgo.Session, ic *discordgo
 	if embed != nil {
 		embeds = []*discordgo.MessageEmbed{embed}
 	}
-	components := filterNonEmptyRows(rows...)
+	components := c.withUIBack(ic, filterNonEmptyRows(rows...))
 	empty := ""
 	if deferred {
 		if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
@@ -406,7 +419,7 @@ func (c *DiscordChannel) sendInteractionCard(s *discordgo.Session, ic *discordgo
 		return
 	}
 	var flags discordgo.MessageFlags
-	if ephemeral {
+	if ephemeral || isEphemeralUIMessage(ic) {
 		flags = discordgo.MessageFlagsEphemeral
 	}
 	if err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
@@ -563,6 +576,20 @@ func friendlyCommandName(cmd string) string {
 		return "Đọc ghi chú MemoStack"
 	case "memo-add":
 		return "Tạo ghi chú MemoStack"
+	case "cr-connect":
+		return "Kết nối Cloudreve"
+	case "cr-status":
+		return "Trạng thái và dung lượng Cloudreve"
+	case "cr-ls":
+		return "Duyệt thư mục Cloudreve"
+	case "cr-search":
+		return "Tìm kiếm tệp Cloudreve"
+	case "cr-mkdir":
+		return "Tạo thư mục Cloudreve"
+	case "cr-share":
+		return "Tạo link chia sẻ Cloudreve"
+	case "cr-shares":
+		return "Danh sách link chia sẻ Cloudreve"
 	case "router-oauth":
 		return "Kết nối nhà cung cấp AI"
 	case "router-add-key":
@@ -623,6 +650,8 @@ func friendlyServiceName(raw string) string {
 		return "MemoStack · Dịch vụ ghi chú"
 	case "memostack-db":
 		return "MemoStack DB · Dữ liệu ghi chú"
+	case "cloudreve-backend":
+		return "Cloudreve · Kho tài liệu"
 	case "homeserver-watchtower":
 		return "Watchtower · Tự động cập nhật"
 	default:
@@ -636,6 +665,8 @@ func friendlyStackName(raw string) string {
 		return "Toàn bộ hệ thống"
 	case "memostack":
 		return "MemoStack · Ứng dụng ghi chú"
+	case "cloudreve":
+		return "Cloudreve · Kho tài liệu"
 	case "wavelink":
 		return "WaveLink · Ứng dụng âm thanh"
 	case "nodepilot":

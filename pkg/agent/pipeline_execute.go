@@ -782,6 +782,15 @@ toolLoop:
 			ts.ingestMessage(turnCtx, al, toolResultMsg)
 		}
 
+		if len(normalizedToolCalls) == 1 && ts.channel == "discord" && ts.opts.Dispatch.SenderID() == "cron" &&
+			strings.HasSuffix(toolName, "_yt_sync_now") && toolArgs["scheduled"] == true {
+			exec.messages = messages
+			exec.directFinalContent = scheduledWaveLinkReply(contentForLLM, toolResult.IsError)
+			exec.allResponsesHandled = exec.directFinalContent == ""
+			exec.silentSuppressed = exec.allResponsesHandled
+			return ToolControlBreak
+		}
+
 		if !toolResult.IsError && isMemoCreateToolName(toolName) {
 			if votePrompt, intercepted := al.registerPendingMemoVote(ts, contentForLLM); intercepted {
 				for j := i + 1; j < len(normalizedToolCalls); j++ {

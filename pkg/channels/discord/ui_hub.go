@@ -69,6 +69,22 @@ func hubCategories() []hubCategoryDef {
 			},
 		},
 		{
+			Key:     "storage",
+			Title:   "☁️ Kho tài liệu Cloudreve",
+			Summary: "Quản lý tài liệu, file, folder công việc và dự án (ảnh và video cá nhân giữ ở MediaVault). Tải nhanh qua Tailscale HTTPS.",
+			Buttons: []discordgo.Button{
+				uiButton("ui:cr:status", "Dung lượng & Trạng thái", discordgo.PrimaryButton),
+				uiButton("ui:cr:list", "Xem thư mục gốc", discordgo.SecondaryButton),
+				uiButton("ui:modal:cr-search", "Tìm tệp", discordgo.SecondaryButton),
+				uiButton("ui:modal:cr-mkdir", "Tạo thư mục", discordgo.SuccessButton),
+			},
+			Extra: []discordgo.Button{
+				uiButton("ui:cr:shares", "Link chia sẻ", discordgo.SecondaryButton),
+				uiButton("ui:modal:cr-share", "Tạo link share", discordgo.SecondaryButton),
+				uiButton("ui:modal:cr-connect", "Kết nối Cloudreve", discordgo.SecondaryButton),
+			},
+		},
+		{
 			Key:     "work",
 			Title:   "☀️ Báo cáo, Thời tiết & Công việc",
 			Summary: "Xem bản tin hằng ngày, thời tiết, bảng công việc Jira và lịch học trên Lark Base.",
@@ -192,21 +208,6 @@ func buildControlHubCard(activeCategory string) (*discordgo.MessageEmbed, []disc
 	return embed, rows
 }
 
-func buildWrongChannelEmbed(cmdName, allowedHint string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
-	feature := friendlyCommandName(cmdName)
-	embed := uiEmbed(
-		"📍 Chuyển kênh để thực hiện",
-		fmt.Sprintf("Tính năng **%s** được phân luồng sử dụng tại %s để giữ kênh gọn gàng.\nBạn hãy chuyển sang kênh tương ứng hoặc mở Bảng điều khiển của kênh hiện tại.", feature, allowedHint),
-		uiColorWarn,
-		nil,
-		"Phân luồng kênh tự động",
-	)
-	rows := []discordgo.MessageComponent{
-		uiActionRow(uiButton("ui:go:fxz", "Mở Bảng điều khiển", discordgo.SecondaryButton)),
-	}
-	return embed, rows
-}
-
 func buildSecretRedactedAlertCard() (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
 	embed := uiEmbed(
 		"🔒 Đã tự động ẩn thông tin nhạy cảm",
@@ -269,7 +270,14 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 		if len(parts) < 2 {
 			return
 		}
-		c.openUIModal(s, ic, parts[1], parts[2:]...)
+		modal := parts[1]
+		if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, modal) {
+			c.offerCommandChannel(s, ic, user, modal, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User) {
+				c.openUIModal(s, ic, modal, parts[2:]...)
+			}, false)
+			return
+		}
+		c.openUIModal(s, ic, modal, parts[2:]...)
 		return
 
 	case "go":
@@ -277,10 +285,15 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 			return
 		}
 		targetCmd := parts[1]
-		forceEphemeral := ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, targetCmd)
-		if forceEphemeral && (targetCmd == "clear-chat" || targetCmd == "vps-start" || targetCmd == "vps-restart") {
-			embed, rows := buildWrongChannelEmbed(targetCmd, c.policy.allowedChannelsHint(targetCmd))
-			c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		forceEphemeral := c.requiresCommandChannel(ic.GuildID, ic.ChannelID, targetCmd)
+		if forceEphemeral && targetCmd == "clear-chat" {
+			c.offerCommandChannel(s, ic, user, targetCmd, "/clear", nil, false)
+			return
+		}
+		if forceEphemeral && !canPreviewCommand(targetCmd) {
+			c.offerCommandChannel(s, ic, user, targetCmd, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+				c.handleUIGoCommand(s, ic, user, targetCmd, false, parts[2:]...)
+			}, false)
 			return
 		}
 		c.handleUIGoCommand(s, ic, user, targetCmd, forceEphemeral, parts[2:]...)
@@ -291,9 +304,8 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 			return
 		}
 		targetCmd := parts[1]
-		if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, targetCmd) {
-			embed, rows := buildWrongChannelEmbed(targetCmd, c.policy.allowedChannelsHint(targetCmd))
-			c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, targetCmd) {
+			c.offerCommandChannel(s, ic, user, targetCmd, "/"+targetCmd, nil, false)
 			return
 		}
 		c.ensureUIStore().setPendingCommand(ic.ChannelID, targetCmd)
@@ -318,6 +330,10 @@ func (c *DiscordChannel) handleUIComponent(s *discordgo.Session, ic *discordgo.I
 
 	case "memo":
 		c.handleMemoComponent(s, ic, user, parts[1:], data.Values)
+		return
+
+	case "cr":
+		c.handleCloudreveComponent(s, ic, user, parts[1:], data.Values)
 		return
 
 	case "mv":
@@ -382,6 +398,8 @@ func (c *DiscordChannel) defaultHubCategoryForChannel(channelID string) string {
 	switch {
 	case c.policy.isCommandAllowed(channelID, "memo-list"):
 		return "memo"
+	case c.policy.isCommandAllowed(channelID, "cr-ls") || c.policy.isCommandAllowed(channelID, "cr-status"):
+		return "storage"
 	case c.policy.isCommandAllowed(channelID, "yt-watch") || c.policy.isCommandAllowed(channelID, "wl-list"):
 		return "media"
 	case c.policy.isCommandAllowed(channelID, "watch-pr") || c.policy.isCommandAllowed(channelID, "list-watch"):
@@ -392,6 +410,18 @@ func (c *DiscordChannel) defaultHubCategoryForChannel(channelID string) string {
 		return "memory"
 	default:
 		return "infra"
+	}
+}
+
+// These cards already support private previews from the dashboard.
+func canPreviewCommand(cmd string) bool {
+	switch cmd {
+	case "check-server", "ram", "services", "docker", "tunnels", "np-status", "np-metrics", "np-audit",
+		"np-logs", "vps-boot-history", "quota", "yt-list", "wl-stats", "wl-list", "memo-accounts",
+		"memo-list", "memo-read", "cr-status", "cr-ls", "cr-search", "cr-shares", "list-watch", "pr-review", "memory", "notes", "weather", "jira", "lark":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -477,6 +507,16 @@ func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.I
 		c.showMemoListCard(s, ic, "", "", false, eph)
 	case "memo-read":
 		c.showMemoReadPicker(s, ic, "", false, eph)
+	case "cr-status":
+		c.showCloudreveStatusCard(s, ic, false, eph)
+	case "cr-ls":
+		p := "/"
+		if len(args) > 0 && args[0] != "" {
+			p = args[0]
+		}
+		c.showCloudreveListCard(s, ic, p, false, eph)
+	case "cr-shares":
+		c.showCloudreveSharesCard(s, ic, false, eph)
 	case "list-watch":
 		c.showWatchListCard(s, ic, false, eph)
 	case "unwatch-repo":
@@ -509,6 +549,28 @@ func (c *DiscordChannel) handleUIGoCommand(s *discordgo.Session, ic *discordgo.I
 
 func uiExtraModalSpec(modalName string, args ...string) (customID, title string, rows []discordgo.MessageComponent, ok bool) {
 	switch modalName {
+	case "cr-search":
+		return "ui_modal:cr_search", "Tìm tệp trên Cloudreve", []discordgo.MessageComponent{
+			modalInputRow("query", "Từ khóa tên tệp / thư mục", "vd: bao-cao, pdf, Slide", true, 120),
+		}, true
+	case "cr-mkdir":
+		return "ui_modal:cr_mkdir", "Tạo thư mục trên Cloudreve", []discordgo.MessageComponent{
+			modalInputRow("path", "Đường dẫn thư mục mới", "vd: /01-Tai-Lieu/Hoc-Tap/Mon-A", true, 200),
+		}, true
+	case "cr-share":
+		return "ui_modal:cr_share", "Tạo link chia sẻ Cloudreve", []discordgo.MessageComponent{
+			modalInputRow("path", "Đường dẫn tệp/thư mục", "vd: /01-Tai-Lieu/bao-cao.pdf", true, 200),
+			modalInputRow("password", "Mật khẩu (tùy chọn, chỉ chữ/số)", "Để trống nếu không đặt mật khẩu", false, 32),
+			modalInputRow("expire_hours", "Hết hạn sau (giờ, tùy chọn)", "vd: 24 (để trống = không hết hạn)", false, 8),
+		}, true
+	case "cr-up-custom":
+		tok := ""
+		if len(args) > 0 {
+			tok = args[0]
+		}
+		return "ui_modal:cr_up_custom:" + tok, "Lưu vào thư mục tùy chỉnh", []discordgo.MessageComponent{
+			modalInputRow("dst", "Đường dẫn thư mục đích", "vd: /02-Du-An/Ten-Du-An", true, 200),
+		}, true
 	case "yt-public-url":
 		return "ui_modal:yt_public", "Theo dõi Playlist YouTube công khai", []discordgo.MessageComponent{
 			modalInputRow("playlist", "Đường dẫn danh sách phát YouTube", "https://www.youtube.com/playlist?list=...", true, 300),
@@ -666,6 +728,36 @@ func (c *DiscordChannel) handleUIModalSubmit(s *discordgo.Session, ic *discordgo
 			token = parts[1]
 		}
 		c.runMemoEditSubmit(s, ic, token, vals["title"], vals["content"])
+	case "cr_search":
+		c.showCloudreveSearchCard(s, ic, vals["query"], false, false)
+	case "cr_mkdir":
+		deferred := c.deferInteractionResponse(s, ic, true)
+		if _, err := callUIAPI("cr_mkdir", map[string]any{"path": vals["path"]}); err != nil {
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Tạo thư mục thất bại", err.Error()), true, deferred)
+			return
+		}
+		c.sendInteractionCard(s, ic, uiSuccessEmbed("Đã tạo thư mục", fmt.Sprintf("Thư mục **`%s`** đã sẵn sàng trên Cloudreve.", vals["path"]), "Hoàn tất"), true, deferred,
+			uiActionRow(uiLinkButton("Mở Web Cloudreve", cloudreveWebURL)))
+	case "cr_share":
+		deferred := c.deferInteractionResponse(s, ic, true)
+		var expHrs int
+		fmt.Sscanf(vals["expire_hours"], "%d", &expHrs)
+		out, err := callUIAPI("cr_share_create", map[string]any{
+			"path":           vals["path"],
+			"password":       vals["password"],
+			"expire_seconds": expHrs * 3600,
+		})
+		if err != nil {
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Tạo link chia sẻ thất bại", err.Error()), true, deferred)
+			return
+		}
+		c.sendInteractionCard(s, ic, uiSuccessEmbed("Đã tạo link chia sẻ", fmt.Sprintf("• **Đường dẫn:** `%s`\n• **Link:** %s", vals["path"], uiStr(out, "url")), "Link chỉ chia sẻ đúng tệp đã chọn"), true, deferred)
+	case "cr_up_custom":
+		tok := ""
+		if len(parts) >= 2 {
+			tok = parts[1]
+		}
+		c.confirmCloudreveUploadDraft(s, ic, tok, vals["dst"])
 	case "watch_repo":
 		c.runWatchRepoCard(s, ic, vals["repo"])
 	case "watch_pr":

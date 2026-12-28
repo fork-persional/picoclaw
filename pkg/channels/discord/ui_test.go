@@ -144,7 +144,10 @@ func TestControlHubAndSystemCardsObeyLimitsAndHideRawCommands(t *testing.T) {
 		}
 	}
 
-	wrongEmb, wrongRows := buildWrongChannelEmbed("np-logs", "<#123456>")
+	policy := &discordChannelPolicy{AllowedCommandsByChannel: map[string][]string{"123456": {"np-logs"}}}
+	policy.buildIndex()
+	ch := &DiscordChannel{policy: policy}
+	wrongEmb, wrongRows := ch.commandChannelPrompt("guild", "source", "owner", "np-logs", "/np-logs", nil)
 	assertDiscordEmbedValid(t, "wrong-channel", wrongEmb)
 	assertDiscordComponentsValid(t, "wrong-channel", wrongRows)
 	if strings.Contains(wrongEmb.Description, "/np-logs") {

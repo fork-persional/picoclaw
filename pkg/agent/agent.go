@@ -58,6 +58,7 @@ type AgentLoop struct {
 	evolution              *evolutionBridge
 	hookRuntime            hookRuntime
 	steering               *steeringQueue
+	discordSessionMu       sync.Mutex
 	pendingSkills          sync.Map
 	pendingStops           sync.Map
 	pendingWaveLinkDeletes sync.Map
@@ -177,6 +178,8 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 			if key, ok := waveLinkDeleteKey(msg.Context); ok {
 				al.pendingWaveLinkDeletes.Delete(key)
 			}
+
+			msg = al.assignDiscordSession(msg, time.Now())
 
 			// Resolve the session key for this message
 			sessionKey, agentID, ok := al.resolveSteeringTarget(msg)

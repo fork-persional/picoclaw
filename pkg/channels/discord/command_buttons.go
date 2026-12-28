@@ -2,7 +2,6 @@ package discord
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -45,12 +44,17 @@ func recommendedCommandButtons(content string) []discordgo.MessageComponent {
 		for _, mention := range commandMention.FindAllString(line, -1) {
 			cmd := mention[strings.IndexByte(mention, '/')+1:]
 			label, supported := commandButtonLabels[cmd]
+			customID := commandButtonPrefix + cmd
+			if cmd == "yt-sync" {
+				label, supported = "Thử đồng bộ lại", true
+				customID = "ui:go:yt-sync"
+			}
 			if !supported || seen[cmd] {
 				continue
 			}
 			seen[cmd] = true
 			buttons = append(buttons, discordgo.Button{
-				Label: label, Style: discordgo.PrimaryButton, CustomID: commandButtonPrefix + cmd,
+				Label: label, Style: discordgo.PrimaryButton, CustomID: customID,
 			})
 			if len(buttons) == 5 {
 				return []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}
@@ -85,11 +89,13 @@ func (c *DiscordChannel) handleCommandButton(s *discordgo.Session, ic *discordgo
 		c.respondInteractionText(s, ic, "Nút thao tác không hợp lệ.", true)
 		return
 	}
-	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, cmd) {
-		c.respondInteractionText(s, ic, fmt.Sprintf("Thao tác này chỉ dùng được tại %s.", c.policy.allowedChannelsHint(cmd)), true)
+	if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, cmd) {
+		c.offerCommandChannel(s, ic, user, cmd, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+			c.handleCommandButton(s, ic, user, cmd)
+		}, false)
 		return
 	}
-	if !c.maybeHandleSecretSlashCommand(s, ic, user, cmd) {
+	if !c.maybeHandleSecretSlashCommand(s, ic, user, cmd, discordgo.ApplicationCommandInteractionData{}) {
 		c.respondInteractionText(s, ic, "Thao tác này hiện không khả dụng.", true)
 	}
 }

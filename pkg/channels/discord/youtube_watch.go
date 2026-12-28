@@ -32,20 +32,22 @@ func (c *DiscordChannel) handleYouTubeWatchSlash(s *discordgo.Session, ic *disco
 	c.showYouTubeWatchAccounts(s, ic, 0)
 }
 
-func (c *DiscordChannel) handleYouTubeWatchComponent(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	isEphemeralCard := ic.Message != nil && (ic.Message.Flags&discordgo.MessageFlagsEphemeral) != 0
-	if !isEphemeralCard && ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, "yt-watch") {
-		embed, rows := buildWrongChannelEmbed("yt-watch", c.policy.allowedChannelsHint("yt-watch"))
-		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+func (c *DiscordChannel) handleYouTubeWatchComponent(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+	data, source := ic.MessageComponentData(), ic.Message
+	if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, "yt-watch") {
+		c.offerCommandChannel(s, ic, user, "yt-watch", "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User) {
+			if c.deferInteractionResponse(s, ic, true) {
+				c.runYouTubeWatchComponent(s, ic, data, source)
+			}
+		}, false)
 		return
 	}
-	if err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseDeferredMessageUpdate,
-	}); err != nil {
-		return
+	if c.deferComponentUpdate(s, ic) {
+		c.runYouTubeWatchComponent(s, ic, data, source)
 	}
+}
 
-	data := ic.MessageComponentData()
+func (c *DiscordChannel) runYouTubeWatchComponent(s *discordgo.Session, ic *discordgo.InteractionCreate, data discordgo.MessageComponentInteractionData, source *discordgo.Message) {
 	action, param, _ := strings.Cut(strings.TrimPrefix(data.CustomID, "yt-watch:"), ":")
 	switch action {
 	case "accounts":
@@ -88,7 +90,7 @@ func (c *DiscordChannel) handleYouTubeWatchComponent(s *discordgo.Session, ic *d
 		case "page":
 			c.showYouTubeWatchSources(s, ic, param, value)
 		case "watch":
-			c.saveYouTubeWatch(s, ic, param, value, youtubeWatchOptionLabel(ic.Message, data.CustomID, data.Values[0]))
+			c.saveYouTubeWatch(s, ic, param, value, youtubeWatchOptionLabel(source, data.CustomID, data.Values[0]))
 		}
 	}
 }
@@ -254,7 +256,7 @@ func (c *DiscordChannel) showYouTubeWatchError(s *discordgo.Session, ic *discord
 func (c *DiscordChannel) editYouTubeWatchEmbed(s *discordgo.Session, ic *discordgo.InteractionCreate, embed *discordgo.MessageEmbed, components ...discordgo.MessageComponent) {
 	empty := ""
 	embeds := []*discordgo.MessageEmbed{embed}
-	cleanRows := filterNonEmptyRows(components...)
+	cleanRows := c.withUIBack(ic, filterNonEmptyRows(components...))
 	if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
 		Content:         &empty,
 		Embeds:          &embeds,

@@ -568,6 +568,31 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 				},
 			},
 		},
+		{Name: "cr-connect", Description: "Kết nối tài khoản Cloudreve an toàn qua biểu mẫu ẩn"},
+		{Name: "cr-status", Description: "Xem trạng thái kết nối và dung lượng Cloudreve"},
+		{
+			Name:        "cr-ls",
+			Description: "Liệt kê thư mục và tệp trên Cloudreve",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "path", Description: "Đường dẫn (mặc định '/')", Required: false},
+			},
+		},
+		{
+			Name:        "cr-search",
+			Description: "Tìm kiếm tệp trên Cloudreve",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "query", Description: "Từ khóa tìm kiếm", Required: false},
+			},
+		},
+		{
+			Name:        "cr-mkdir",
+			Description: "Tạo thư mục mới trên Cloudreve",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: "path", Description: "Đường dẫn thư mục mới", Required: false},
+			},
+		},
+		{Name: "cr-share", Description: "Tạo link chia sẻ tệp/thư mục trên Cloudreve"},
+		{Name: "cr-shares", Description: "Xem danh sách link chia sẻ Cloudreve đang hoạt động"},
 		{Name: "vc-join", Description: "Mời JARVIS vào phòng thoại bạn đang tham gia"},
 		{Name: "vc-leave", Description: "Cho JARVIS rời khỏi phòng thoại hiện tại"},
 		{Name: "clear-chat", Description: "Làm mới cuộc trò chuyện của kênh hiện tại"},
@@ -669,17 +694,60 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	data := ic.ApplicationCommandData()
 	cmdName := strings.ToLower(strings.TrimSpace(data.Name))
 
-	if ic.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(ic.ChannelID, cmdName) {
-		embed, rows := buildWrongChannelEmbed(cmdName, c.policy.allowedChannelsHint(cmdName))
-		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+	if c.requiresCommandChannel(ic.GuildID, ic.ChannelID, cmdName) {
+		switch cmdName {
+		case "daily-report", "morning", "evening", "reflect":
+			c.offerCommandChannel(s, ic, user, cmdName, buildSlashCommandText(data), nil, false)
+		case "clear-chat":
+			c.offerCommandChannel(s, ic, user, cmdName, "/clear", nil, false)
+		default:
+			c.offerCommandChannel(s, ic, user, cmdName, "", func(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User) {
+				c.runSlashInteraction(s, ic, user, cmdName, data)
+			}, false)
+		}
 		return
 	}
+	c.runSlashInteraction(s, ic, user, cmdName, data)
+}
 
-	// Route every single Discord command through real interactive UI!
+func (c *DiscordChannel) runSlashInteraction(s *discordgo.Session, ic *discordgo.InteractionCreate, user *discordgo.User, cmdName string, data discordgo.ApplicationCommandInteractionData) {
 	switch cmdName {
 	case "fxz":
 		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		return
+	case "cr-status":
+		c.showCloudreveStatusCard(s, ic, false, false)
+		return
+	case "cr-ls":
+		c.showCloudreveListCard(s, ic, slashOptionString(data, "path"), false, false)
+		return
+	case "cr-search":
+		q := slashOptionString(data, "query")
+		if q == "" {
+			c.openUIModal(s, ic, "cr-search")
+			return
+		}
+		c.showCloudreveSearchCard(s, ic, q, false, false)
+		return
+	case "cr-mkdir":
+		p := slashOptionString(data, "path")
+		if p == "" {
+			c.openUIModal(s, ic, "cr-mkdir")
+			return
+		}
+		deferred := c.deferInteractionResponse(s, ic, true)
+		if _, err := callUIAPI("cr_mkdir", map[string]any{"path": p}); err != nil {
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Tạo thư mục thất bại", err.Error()), true, deferred)
+			return
+		}
+		c.sendInteractionCard(s, ic, uiSuccessEmbed("Đã tạo thư mục", fmt.Sprintf("Thư mục **`%s`** đã sẵn sàng trên Cloudreve.", p), "Hoàn tất"), true, deferred)
+		return
+	case "cr-share":
+		c.openUIModal(s, ic, "cr-share")
+		return
+	case "cr-shares":
+		c.showCloudreveSharesCard(s, ic, false, false)
 		return
 	case "clear-chat":
 		c.sendClearChatCard(s, ic, user, false)
@@ -922,7 +990,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 		return
 	}
 
-	if c.maybeHandleSecretSlashCommand(s, ic, user, cmdName) {
+	if c.maybeHandleSecretSlashCommand(s, ic, user, cmdName, data) {
 		return
 	}
 
@@ -941,7 +1009,7 @@ func (c *DiscordChannel) handleInteraction(s *discordgo.Session, ic *discordgo.I
 	c.dispatchSlashCommand(ic, user, cmdText)
 }
 
-func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, user *discordgo.User, cmdText string) {
+func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, user *discordgo.User, cmdText string) error {
 	peerKind := "channel"
 	if ic.GuildID == "" {
 		peerKind = "direct"
@@ -974,19 +1042,21 @@ func (c *DiscordChannel) dispatchSlashCommand(ic *discordgo.InteractionCreate, u
 		Username:    user.Username,
 		DisplayName: user.Username,
 	}
-	c.HandleInboundContext(c.ctx, ic.ChannelID, cmdText, nil, inboundCtx, sender)
+	return c.HandleInboundContext(c.ctx, ic.ChannelID, cmdText, nil, inboundCtx, sender)
 }
 
 func (c *DiscordChannel) respondInteractionText(s *discordgo.Session, ic *discordgo.InteractionCreate, content string, ephemeral bool) {
 	var flags discordgo.MessageFlags
-	if ephemeral {
+	if ephemeral || isEphemeralUIMessage(ic) {
 		flags = discordgo.MessageFlagsEphemeral
 	}
 	err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: content,
-			Flags:   flags,
+			Content:         content,
+			Flags:           flags,
+			Components:      c.withUIBack(ic, nil),
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
 	})
 	if err != nil {

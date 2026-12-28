@@ -35,13 +35,6 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	}
 	ts.captureRestorePoint(history, summary)
 
-	if scopedHistory, clearSummary := scopeInteractiveHistory(ts, history); clearSummary {
-		history = scopedHistory
-		summary = ""
-	} else {
-		history = scopedHistory
-	}
-
 	if !isNaturalChatChannel(ts.channel) {
 		ts.activeSkills = inferSlashReportSkills(ts.chatID, ts.userMessage, ts.activeSkills)
 	}
@@ -91,12 +84,6 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			}); err == nil && resp != nil {
 				history = resp.History
 				summary = resp.Summary
-			}
-			if scopedHistory, clearSummary := scopeInteractiveHistory(ts, history); clearSummary {
-				history = scopedHistory
-				summary = ""
-			} else {
-				history = scopedHistory
 			}
 			originalHistoryCount := len(history)
 			var fit bool
@@ -356,54 +343,6 @@ func appendMemoIntentGuidance(lower string, notes []string) []string {
 // enrichLarkNaturalChatMessage preserves the Lark helper entry point for callers/tests.
 func enrichLarkNaturalChatMessage(userMessage string) string {
 	return enrichNaturalChatMessage("feishu", userMessage)
-}
-
-func scopeInteractiveHistory(ts *turnState, history []providers.Message) ([]providers.Message, bool) {
-	if ts == nil || ts.channel != "discord" ||
-		isSilentBackgroundTurn(ts) ||
-		strings.EqualFold(strings.TrimSpace(ts.sessionKey), "heartbeat") {
-		return history, false
-	}
-	if len(history) == 0 {
-		return history, false
-	}
-	if !isFollowUpReference(ts) {
-		// Standalone fresh prompt: drop stale chat history and summary completely
-		// so old apologies/corrections never bleed into a new question.
-		return nil, true
-	}
-	const maxFollowUpMsgs = 4
-	start := 0
-	if len(history) > maxFollowUpMsgs {
-		start = len(history) - maxFollowUpMsgs
-	}
-	for start < len(history) && strings.EqualFold(history[start].Role, "tool") {
-		start++
-	}
-	if start >= len(history) {
-		return nil, true
-	}
-	return history[start:], true
-}
-
-func isFollowUpReference(ts *turnState) bool {
-	if ts == nil {
-		return false
-	}
-	if strings.TrimSpace(ts.opts.Dispatch.ReplyToMessageID()) != "" {
-		return true
-	}
-	lower := strings.ToLower(strings.TrimSpace(ts.userMessage))
-	if lower == "" {
-		return false
-	}
-	return containsAnySubstr(
-		lower,
-		"như trên", "ở trên", "lúc nãy", "vừa nãy", "câu trước", "tin trước",
-		"chat cũ", "hỏi lại", "nhắc lại", "tiếp tục", "không phải", "ý tôi là",
-		"sửa lại", "cái đó", "nó bị", "lỗi đó", "chỗ đó", "chi tiết hơn",
-		"xem thêm", "vậy thì", "tại sao", "tại vì", "còn cái",
-	)
 }
 
 var (

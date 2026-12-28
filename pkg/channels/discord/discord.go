@@ -914,7 +914,11 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if slashCmd, isSlash := extractLeadingSlashCommand(content); isSlash {
 		if m.GuildID != "" && c.policy != nil && !c.policy.isCommandAllowed(m.ChannelID, slashCmd) {
-			embed, rows := buildWrongChannelEmbed(slashCmd, c.policy.allowedChannelsHint(slashCmd))
+			text := content
+			if slashCmd == "clear-chat" {
+				text = "/clear"
+			}
+			embed, rows := c.commandChannelPrompt(m.GuildID, m.ChannelID, m.Author.ID, slashCmd, text, nil)
 			_, _ = c.sendCardMessage(c.ctx, m.ChannelID, embed, rows, m.ID, false)
 			return
 		}
@@ -977,6 +981,13 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if content == "" && len(mediaPaths) == 0 {
 		return
+	}
+
+	if len(m.Attachments) > 0 && m.ChannelID == strings.TrimSpace(os.Getenv("DISCORD_CLOUDREVE_CHANNEL_ID")) {
+		go c.stageDiscordAttachmentsForCloudreve(m)
+		if strings.TrimSpace(m.Content) == "" {
+			return
+		}
 	}
 
 	if content == "" {
