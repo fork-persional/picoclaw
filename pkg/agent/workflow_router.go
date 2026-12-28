@@ -53,11 +53,22 @@ func resolveWorkflowRoute(channelName, userMessage string) *WorkflowRoute {
 		(containsAnySubstr(lower, "tạo thư mục") && !containsAnySubstr(lower, "note", "ghi chú", "memostack") && !isMemoEditIntent(lower) && !isMemoFolderIntent(lower)) {
 		return &WorkflowRoute{
 			ID:           "cloudreve_docs",
-			ToolPrefixes: []string{"cr_status", "cr_list_dir", "cr_search_files", "cr_create_folder", "cr_move_or_copy", "cr_create_share", "cr_list_shares", "cr_get_download_url"},
-			MaxPromote:   8,
+			ToolPrefixes: []string{"cr_status", "cr_list_dir", "cr_search_files", "cr_create_folder", "cr_move_or_copy", "cr_create_share", "cr_list_shares", "cr_get_download_url", "discord_list_messages", "discord_get_message", "discord_fetch_attachment_to_cloudreve"},
+			MaxPromote:   11,
 			SkipBM25:     true,
 			DirectiveHint: "[Quy trình nội bộ: cloudreve_docs] Cloudreve lưu tài liệu, file, folder công việc & dự án (ảnh/video cá nhân ở MediaVault). " +
-				"Chặn tuyệt đối preview/share `/99-Rieng-Tu/`. Khi kết hợp ghi chú, lưu file ở Cloudreve rồi gắn link vào MemoStack.",
+				"Chặn tuyệt đối preview/share `/99-Rieng-Tu/`. Khi cần lấy lại tin nhắn/tệp cũ trên Discord để đọc hoặc lưu vào Cloudreve, gọi `discord_list_messages` / `discord_get_message` / `discord_fetch_attachment_to_cloudreve`.",
+		}
+	}
+
+	// 2b. Quick Discord history / re-fetch workflow across any channel.
+	if containsAnySubstr(lower, "tin nhắn trên", "tin nhắn cũ", "hồi nãy", "lấy lại", "đọc lại tin nhắn", "tệp tôi gửi", "file tôi gửi", "ảnh hồi nãy", "xem lịch sử kênh") {
+		return &WorkflowRoute{
+			ID:            "discord_history",
+			ToolPrefixes:  []string{"discord_list_messages", "discord_get_message", "discord_fetch_attachment_to_cloudreve"},
+			MaxPromote:    3,
+			SkipBM25:      true,
+			DirectiveHint: "[Quy trình nội bộ: discord_history] Gọi `discord_list_messages` hoặc `discord_get_message` để đọc lại tin nhắn/embed/tệp đính kèm trên Discord. Dùng `discord_fetch_attachment_to_cloudreve` để lưu tệp hoặc nội dung tin nhắn vào Cloudreve.",
 		}
 	}
 

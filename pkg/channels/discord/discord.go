@@ -927,17 +927,46 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		}
 	}
 
-	// Prepend referenced (quoted) message content if this is a reply
-	if m.MessageReference != nil && m.ReferencedMessage != nil {
-		refContent := m.ReferencedMessage.Content
-		if refContent != "" {
-			refAuthor := "unknown"
-			if m.ReferencedMessage.Author != nil {
-				refAuthor = m.ReferencedMessage.Author.Username
+	// Resolve referenced (quoted) message via event payload or Discord REST API fallback.
+	var refMsg *discordgo.Message
+	if m.MessageReference != nil && m.MessageReference.MessageID != "" {
+		refMsg = m.ReferencedMessage
+		if refMsg == nil || (refMsg.Content == "" && len(refMsg.Attachments) == 0 && len(refMsg.Embeds) == 0) {
+			refChan := m.MessageReference.ChannelID
+			if refChan == "" {
+				refChan = m.ChannelID
 			}
-			refContent = c.resolveDiscordRefs(s, refContent, m.GuildID)
-			content = fmt.Sprintf("[quoted message from %s]: %s\n\n%s",
-				refAuthor, refContent, content)
+			if fetched, ferr := s.ChannelMessage(refChan, m.MessageReference.MessageID); ferr == nil && fetched != nil {
+				refMsg = fetched
+			}
+		}
+	}
+
+	// Prepend referenced (quoted) message text and embed summaries if this is a reply.
+	if refMsg != nil {
+		refAuthor := "unknown"
+		if refMsg.Author != nil && refMsg.Author.Username != "" {
+			refAuthor = refMsg.Author.Username
+		}
+		var quotedParts []string
+		if strings.TrimSpace(refMsg.Content) != "" {
+			quotedParts = append(quotedParts, c.resolveDiscordRefs(s, refMsg.Content, m.GuildID))
+		}
+		for _, emb := range refMsg.Embeds {
+			var es []string
+			if strings.TrimSpace(emb.Title) != "" {
+				es = append(es, emb.Title)
+			}
+			if strings.TrimSpace(emb.Description) != "" {
+				es = append(es, emb.Description)
+			}
+			if len(es) > 0 {
+				quotedParts = append(quotedParts, "[embed: "+strings.Join(es, " — ")+"]")
+			}
+		}
+		if len(quotedParts) > 0 {
+			content = fmt.Sprintf("[quoted message from %s (id=%s)]: %s\n\n%s",
+				refAuthor, refMsg.ID, strings.Join(quotedParts, "\n"), content)
 		}
 	}
 
@@ -963,19 +992,35 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		return localPath // fallback
 	}
 
-	for _, attachment := range m.Attachments {
+	attachAndRecord := func(attachment *discordgo.MessageAttachment, quoted bool) {
 		localPath := c.downloadAttachment(attachment.URL, attachment.Filename)
+		prefix := ""
+		if quoted {
+			prefix = "quoted "
+		}
 		if localPath != "" {
 			mediaPaths = append(mediaPaths, storeMedia(localPath, attachment))
 			tag := attachmentMediaTag(attachment.Filename, attachment.ContentType)
-			content = appendContent(content, fmt.Sprintf("[%s: %s]", tag, attachment.Filename))
+			content = appendContent(content, fmt.Sprintf("[%s%s: %s]", prefix, tag, attachment.Filename))
 		} else {
 			logger.WarnCF("discord", "Failed to download attachment", map[string]any{
 				"url":      attachment.URL,
 				"filename": attachment.Filename,
+				"quoted":   quoted,
 			})
 			mediaPaths = append(mediaPaths, attachment.URL)
-			content = appendContent(content, fmt.Sprintf("[attachment: %s]", attachment.URL))
+			content = appendContent(content, fmt.Sprintf("[%sattachment: %s]", prefix, attachment.URL))
+		}
+	}
+
+	for _, attachment := range m.Attachments {
+		attachAndRecord(attachment, false)
+	}
+	// Also hydrate attachments (images, PDF, DOCX, ZIP, video, audio, etc.) from replied-to messages
+	// so both Cloudreve staging and AI Q&A can read older Discord files effortlessly.
+	if refMsg != nil && len(refMsg.Attachments) > 0 {
+		for _, attachment := range refMsg.Attachments {
+			attachAndRecord(attachment, true)
 		}
 	}
 
@@ -983,10 +1028,15 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		return
 	}
 
-	if len(m.Attachments) > 0 && m.ChannelID == strings.TrimSpace(os.Getenv("DISCORD_CLOUDREVE_CHANNEL_ID")) {
-		go c.stageDiscordAttachmentsForCloudreve(m)
-		if strings.TrimSpace(m.Content) == "" || isCloudreveSaveIntent(m.Content) {
-			return
+	crChan := strings.TrimSpace(os.Getenv("DISCORD_CLOUDREVE_CHANNEL_ID"))
+	if m.ChannelID == crChan && crChan != "" {
+		hasDirectAtt := len(m.Attachments) > 0
+		hasRefSave := refMsg != nil && isCloudreveSaveIntent(m.Content)
+		if hasDirectAtt || hasRefSave {
+			go c.stageDiscordAttachmentsForCloudreve(m, refMsg)
+			if strings.TrimSpace(m.Content) == "" || isCloudreveSaveIntent(m.Content) {
+				return
+			}
 		}
 	}
 
