@@ -568,7 +568,7 @@ func fxzGuildSlashCommands() []*discordgo.ApplicationCommand {
 				},
 			},
 		},
-		{Name: "cr-connect", Description: "Kết nối tài khoản Cloudreve an toàn qua biểu mẫu ẩn"},
+		{Name: "cr-connect", Description: "Đăng nhập Cloudreve 1 chạm (tự quay lại Discord)"},
 		{Name: "cr-status", Description: "Xem trạng thái kết nối và dung lượng Cloudreve"},
 		{
 			Name:        "cr-ls",
@@ -715,6 +715,9 @@ func (c *DiscordChannel) runSlashInteraction(s *discordgo.Session, ic *discordgo
 	case "fxz":
 		embed, rows := buildControlHubCard(c.defaultHubCategoryForChannel(ic.ChannelID))
 		c.sendInteractionCard(s, ic, embed, true, false, rows...)
+		return
+	case "cr-connect":
+		c.showCloudreveConnectCard(s, ic, false, true)
 		return
 	case "cr-status":
 		c.showCloudreveStatusCard(s, ic, false, false)
