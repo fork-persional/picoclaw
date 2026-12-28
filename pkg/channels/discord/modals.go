@@ -22,6 +22,7 @@ const (
 	modalNPSetPIN              = "fxz_modal_np_set_pin"
 	modalNPUnlock              = "fxz_modal_np_unlock"
 	modalMemoConnect           = "fxz_modal_memo_connect"
+	modalCRConnect             = "fxz_modal_cr_connect"
 	modalWLConnect             = "fxz_modal_wl_connect"
 	modalRouterAddKey          = "fxz_modal_router_add_key"
 	modalGoogleConnect         = "fxz_modal_google_connect"
@@ -177,6 +178,12 @@ func fxzModalSpec(cmdName string) (customID, title string, rows []discordgo.Mess
 			modalInputRow("provider", "Tên nhà cung cấp (groq, openrouter...)", "groq / openrouter / gemini / openai", true, 40),
 			modalInputRow("name", "Tên gợi nhớ tài khoản (tùy chọn)", "vd: groq-free-1", false, 60),
 			modalInputRow("api_key", "API Key bí mật (ẩn khỏi chat)", "gsk_... / sk-or-... / AIza...", true, 300),
+		}, true
+
+	case "cr-connect":
+		return modalCRConnect, "Kết nối Cloudreve (Mã hóa Vault)", []discordgo.MessageComponent{
+			modalInputRow("refresh_token", "Refresh Token Cloudreve", "Lấy từ phiên Cloudreve hoặc OAuth CLI", true, 1000),
+			modalInputRow("default_dir", "Thư mục mặc định", "/00-Inbox", false, 120),
 		}, true
 
 	case "google-custom-client":
@@ -400,6 +407,11 @@ func (c *DiscordChannel) handleModalSubmit(s *discordgo.Session, ic *discordgo.I
 			"alias":    vals["alias"],
 			"email":    vals["email"],
 			"password": vals["password"],
+		})
+	case modalCRConnect:
+		out, err = callVaultInternalAPI("/internal/vault/cloudreve/connect", map[string]string{
+			"refresh_token":      vals["refresh_token"],
+			"default_upload_dir": vals["default_dir"],
 		})
 	case modalWLConnect:
 		out, err = callVaultInternalAPI("/internal/vault/wavelink/connect", map[string]string{

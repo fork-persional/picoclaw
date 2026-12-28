@@ -1,0 +1,607 @@
+package discord
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/sipeed/picoclaw/pkg/logger"
+)
+
+const (
+	cloudreveWebURL       = "https://cloudreve.stephen.id.vn"
+	cloudreveTailscaleURL = "https://homeserver310306.tail0c1b53.ts.net"
+	cloudreveStageTTL     = 15 * time.Minute
+	cloudreveStageMaxSize = int64(50 * 1024 * 1024)
+)
+
+func cloudrevePresetFolders() []discordgo.SelectMenuOption {
+	monthDir := "/03-Discord-Uploads/" + time.Now().Format("2006-01")
+	return []discordgo.SelectMenuOption{
+		{Label: "📥 Hộp thư đến (/00-Inbox)", Value: "/00-Inbox", Description: "Tạm lưu để phân loại sau"},
+		{Label: "📚 Học tập (/01-Tai-Lieu/Hoc-Tap)", Value: "/01-Tai-Lieu/Hoc-Tap", Description: "Giáo trình, slide, bài tập"},
+		{Label: "💼 Công việc (/01-Tai-Lieu/Cong-Viec)", Value: "/01-Tai-Lieu/Cong-Viec", Description: "Tài liệu, báo cáo, hợp đồng"},
+		{Label: "🗂️ Cá nhân (/01-Tai-Lieu/Ca-Nhan)", Value: "/01-Tai-Lieu/Ca-Nhan", Description: "Giấy tờ cá nhân thường"},
+		{Label: "🤖 Dự án Harness (/02-Du-An/Harness-Agent)", Value: "/02-Du-An/Harness-Agent", Description: "Tài liệu, build FXZ Harness"},
+		{Label: "🎵 Dự án WaveLink (/02-Du-An/WaveLink)", Value: "/02-Du-An/WaveLink", Description: "Tài liệu đi kèm WaveLink"},
+		{Label: "📝 Dự án MemoStack (/02-Du-An/MemoStack)", Value: "/02-Du-An/MemoStack", Description: "Tài liệu đi kèm MemoStack"},
+		{Label: "💬 Tải từ Discord (" + monthDir + ")", Value: monthDir, Description: "Lưu theo tháng hiện tại"},
+		{Label: "🧰 Phần mềm & Backup (/04-Phan-Mem-Backup)", Value: "/04-Phan-Mem-Backup", Description: "Bộ cài, file cấu hình"},
+	}
+}
+
+func formatBytesHuman(b int64) string {
+	switch {
+	case b >= 1024*1024*1024:
+		return fmt.Sprintf("%.2f GB", float64(b)/(1024*1024*1024))
+	case b >= 1024*1024:
+		return fmt.Sprintf("%.2f MB", float64(b)/(1024*1024))
+	case b >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(b)/1024)
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func (c *DiscordChannel) handleCloudreveComponent(s *discordgo.Session, ic *discordgo.InteractionCreate, _ *discordgo.User, parts []string, values []string) {
+	if len(parts) == 0 {
+		return
+	}
+	switch parts[0] {
+	case "status":
+		c.showCloudreveStatusCard(s, ic, true, false)
+	case "list":
+		targetPath := "/"
+		if len(parts) >= 2 && parts[1] != "" {
+			if entry, ok := c.ensureUIStore().getDraft(parts[1]); ok {
+				targetPath = uiStr(entry.Data, "path")
+			}
+		}
+		c.showCloudreveListCard(s, ic, targetPath, true, false)
+	case "open_pick":
+		if len(values) == 1 {
+			c.showCloudreveListCard(s, ic, values[0], true, false)
+		}
+	case "shares":
+		c.showCloudreveSharesCard(s, ic, true, false)
+	case "del_ask":
+		if len(parts) < 2 {
+			return
+		}
+		token := parts[1]
+		entry, ok := c.ensureUIStore().getDraft(token)
+		if !ok {
+			c.sendInteractionCard(s, ic, uiErrorEmbed("Phiên đã hết hạn", "Hãy mở lại danh sách tệp Cloudreve rồi thử lại."), true, false)
+			return
+		}
+		if !c.deferComponentUpdate(s, ic) {
+			return
+		}
+		p := uiStr(entry.Data, "path")
+		embed := uiEmbed(
+			"🗑️ Xác nhận chuyển vào Thùng rác Cloudreve",
+			fmt.Sprintf("Chuyển **`%s`** vào Thùng rác?\nBạn có thể khôi phục sau bằng lệnh khôi phục.", p),
+			uiColorWarn,
+			nil,
+			"Xóa mềm an toàn — xóa vĩnh viễn cần Root PIN 6 số",
+		)
+		c.sendInteractionCard(s, ic, embed, true, true, uiActionRow(
+			uiButton("ui:cr:del_ok:"+token, "Xác nhận xóa mềm", discordgo.DangerButton),
+			uiButton("ui:cr:list", "Quay lại", discordgo.SecondaryButton),
+		))
+	case "del_ok":
+		if len(parts) < 2 {
+			return
+		}
+		c.runCloudreveDeleteConfirm(s, ic, parts[1])
+	case "restore":
+		if len(parts) < 2 {
+			return
+		}
+		c.runCloudreveRestore(s, ic, parts[1])
+	case "up_pick":
+		if len(parts) < 2 || len(values) != 1 {
+			return
+		}
+		c.updateCloudreveUploadDraftDir(s, ic, parts[1], values[0])
+	case "up_save":
+		if len(parts) < 2 {
+			return
+		}
+		c.confirmCloudreveUploadDraft(s, ic, parts[1], "")
+	case "up_cancel":
+		if len(parts) < 2 {
+			return
+		}
+		c.cancelCloudreveUploadDraft(s, ic, parts[1])
+	}
+}
+
+func (c *DiscordChannel) showCloudreveStatusCard(s *discordgo.Session, ic *discordgo.InteractionCreate, fromComponent, ephemeral bool) {
+	var deferred bool
+	if fromComponent {
+		deferred = c.deferComponentUpdate(s, ic)
+	} else {
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	out, err := callUIAPI("cr_status", nil)
+	if err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể kết nối Cloudreve", err.Error()), ephemeral, deferred,
+			uiActionRow(
+				uiButton("ui:modal:cr-connect", "Kết nối Cloudreve", discordgo.PrimaryButton),
+				uiLinkButton("Mở Web Cloudreve", cloudreveWebURL),
+			))
+		return
+	}
+	webURL := uiStr(out, "web_url")
+	if webURL == "" {
+		webURL = cloudreveWebURL
+	}
+	tsURL := uiStr(out, "tailscale_url")
+	if tsURL == "" {
+		tsURL = cloudreveTailscaleURL
+	}
+	ver := uiStr(out, "version")
+	reachable := uiBool(out, "reachable")
+	connected := uiBool(out, "connected")
+
+	statusLine := "🔴 Không phản hồi"
+	if reachable {
+		statusLine = fmt.Sprintf("🟢 Đang hoạt động (v%s)", ver)
+	}
+	authLine := "⚠️ Chưa liên kết tài khoản API"
+	if connected {
+		if acc, ok := out["account"].(map[string]any); ok {
+			authLine = fmt.Sprintf("✅ Đã kết nối (`%s`)", uiStr(acc, "email"))
+		} else {
+			authLine = "✅ Đã kết nối"
+		}
+	}
+	capLine := "_Kết nối tài khoản để xem dung lượng chi tiết_"
+	if capMap, ok := out["capacity"].(map[string]any); ok {
+		used := int64(uiInt(capMap, "used"))
+		total := int64(uiInt(capMap, "total"))
+		if total > 0 {
+			pct := float64(used) * 100.0 / float64(total)
+			capLine = fmt.Sprintf("**%s / %s** (%.1f%%)", formatBytesHuman(used), formatBytesHuman(total), pct)
+		} else {
+			capLine = fmt.Sprintf("Đã dùng: **%s**", formatBytesHuman(used))
+		}
+	}
+
+	embed := uiEmbed(
+		"☁️ Trạng thái Cloudreve",
+		fmt.Sprintf(
+			"**Vai trò:** Kho lưu trữ tài liệu, file, folder công việc & dự án *(ảnh/video cá nhân giữ ở MediaVault)*\n\n"+
+				"• **Dịch vụ:** %s\n• **Xác thực:** %s\n• **Dung lượng:** %s\n• **Web (CF Access OTP):** %s\n• **Tailscale HTTPS (>100MB):** %s",
+			statusLine, authLine, capLine, webURL, tsURL,
+		),
+		uiColorSky,
+		nil,
+		"Vùng lưu trữ cô lập 30 GB · cảnh báo ở 80% / 90%",
+	)
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred,
+		uiActionRow(
+			uiButton("ui:cr:list", "Xem thư mục gốc", discordgo.PrimaryButton),
+			uiButton("ui:modal:cr-search", "Tìm tệp", discordgo.SecondaryButton),
+			uiButton("ui:cr:shares", "Link chia sẻ", discordgo.SecondaryButton),
+			uiButton("ui:modal:cr-connect", "Kết nối / Đổi token", discordgo.SecondaryButton),
+		),
+		uiActionRow(
+			uiLinkButton("Mở Web Cloudreve", webURL),
+			uiLinkButton("Mở qua Tailscale", tsURL),
+		),
+	)
+}
+
+func (c *DiscordChannel) showCloudreveListCard(s *discordgo.Session, ic *discordgo.InteractionCreate, dirPath string, fromComponent, ephemeral bool) {
+	if strings.TrimSpace(dirPath) == "" {
+		dirPath = "/"
+	}
+	var deferred bool
+	if fromComponent {
+		deferred = c.deferComponentUpdate(s, ic)
+	} else {
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	out, err := callUIAPI("cr_list", map[string]any{"path": dirPath, "limit": 20})
+	if err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể mở thư mục Cloudreve", err.Error()), ephemeral, deferred,
+			uiActionRow(
+				uiButton("ui:modal:cr-connect", "Kết nối Cloudreve", discordgo.PrimaryButton),
+				uiButton("ui:cr:status", "Trạng thái", discordgo.SecondaryButton),
+			))
+		return
+	}
+	curPath := uiStr(out, "path")
+	if curPath == "" {
+		curPath = dirPath
+	}
+	webURL := uiStr(out, "web_url")
+	if webURL == "" {
+		webURL = cloudreveWebURL
+	}
+	tsURL := uiStr(out, "tailscale_url")
+	if tsURL == "" {
+		tsURL = cloudreveTailscaleURL
+	}
+	items := uiSlice(out, "items")
+
+	var lines []string
+	var openOpts []discordgo.SelectMenuOption
+	for _, raw := range items {
+		m, _ := raw.(map[string]any)
+		name := uiStr(m, "name")
+		p := uiStr(m, "path")
+		typ := uiStr(m, "type")
+		sz := int64(uiInt(m, "size"))
+		sens := uiBool(m, "sensitive")
+		icon := "📄"
+		extra := " · " + formatBytesHuman(sz)
+		if typ == "folder" {
+			icon = "📁"
+			extra = ""
+		}
+		if sens {
+			icon = "🔒"
+		}
+		lines = append(lines, fmt.Sprintf("%s **%s**%s", icon, uiOneLine(name, 80), extra))
+		if typ == "folder" && !sens && len(p) <= 100 && len(openOpts) < 25 {
+			openOpts = append(openOpts, discordgo.SelectMenuOption{
+				Label: uiOneLine("📁 "+name, 95),
+				Value: p,
+			})
+		}
+	}
+	desc := "_Thư mục này hiện đang trống._"
+	if len(lines) > 0 {
+		desc = strings.Join(lines, "\n")
+	}
+	embed := uiEmbed("📁 Cloudreve · "+curPath, desc, uiColorPrimary, nil, fmt.Sprintf("%d mục hiển thị · Thả file vào #kho-tai-lieu để tải lên", len(items)))
+
+	var rows []discordgo.MessageComponent
+	if len(openOpts) > 0 {
+		rows = append(rows, uiSelectMenuRow("ui:cr:open_pick", "Mở thư mục con...", openOpts))
+	}
+	btnRow := []discordgo.MessageComponent{
+		uiButton("ui:modal:cr-mkdir", "Tạo thư mục", discordgo.SuccessButton),
+		uiButton("ui:modal:cr-search", "Tìm tệp", discordgo.SecondaryButton),
+		uiButton("ui:cr:status", "Dung lượng", discordgo.SecondaryButton),
+	}
+	if curPath != "/" {
+		parent := filepath.ToSlash(filepath.Dir(curPath))
+		if parent == "." {
+			parent = "/"
+		}
+		tok := c.ensureUIStore().putDraft("cr-dir", map[string]any{"path": parent})
+		btnRow = append([]discordgo.MessageComponent{uiButton("ui:cr:list:"+tok, "⬆️ Thư mục cha", discordgo.SecondaryButton)}, btnRow...)
+	}
+	rows = append(rows, uiActionRow(btnRow...))
+	rows = append(rows, uiActionRow(
+		uiLinkButton("Mở trên Web", webURL),
+		uiLinkButton("Mở qua Tailscale", tsURL),
+	))
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
+}
+
+func (c *DiscordChannel) showCloudreveSearchCard(s *discordgo.Session, ic *discordgo.InteractionCreate, query string, fromComponent, ephemeral bool) {
+	var deferred bool
+	if fromComponent {
+		deferred = c.deferComponentUpdate(s, ic)
+	} else {
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	out, err := callUIAPI("cr_search", map[string]any{"query": query})
+	if err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Tìm kiếm Cloudreve thất bại", err.Error()), ephemeral, deferred)
+		return
+	}
+	items := uiSlice(out, "items")
+	mode := uiStr(out, "mode")
+	var lines []string
+	var folderOpts []discordgo.SelectMenuOption
+	for _, raw := range items {
+		m, _ := raw.(map[string]any)
+		name := uiStr(m, "name")
+		p := uiStr(m, "path")
+		typ := uiStr(m, "type")
+		sens := uiBool(m, "sensitive")
+		icon := "📄"
+		if typ == "folder" {
+			icon = "📁"
+		}
+		if sens {
+			icon = "🔒"
+		}
+		lines = append(lines, fmt.Sprintf("%s **`%s`**", icon, uiOneLine(p, 110)))
+		if typ == "folder" && !sens && len(p) <= 100 && len(folderOpts) < 25 {
+			folderOpts = append(folderOpts, discordgo.SelectMenuOption{Label: uiOneLine(name, 95), Value: p})
+		}
+	}
+	desc := fmt.Sprintf("Không tìm thấy tệp nào khớp với **%s**.", query)
+	if len(lines) > 0 {
+		desc = strings.Join(lines, "\n")
+	}
+	embed := uiEmbed("🔍 Kết quả tìm kiếm Cloudreve: "+uiOneLine(query, 60), desc, uiColorSky, nil, fmt.Sprintf("Chế độ: %s · %d kết quả", mode, len(items)))
+	var rows []discordgo.MessageComponent
+	if len(folderOpts) > 0 {
+		rows = append(rows, uiSelectMenuRow("ui:cr:open_pick", "Mở thư mục kết quả...", folderOpts))
+	}
+	rows = append(rows, uiActionRow(
+		uiButton("ui:cr:list", "Thư mục gốc", discordgo.SecondaryButton),
+		uiLinkButton("Mở Web Cloudreve", cloudreveWebURL),
+	))
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, rows...)
+}
+
+func (c *DiscordChannel) showCloudreveSharesCard(s *discordgo.Session, ic *discordgo.InteractionCreate, fromComponent, ephemeral bool) {
+	var deferred bool
+	if fromComponent {
+		deferred = c.deferComponentUpdate(s, ic)
+	} else {
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	out, err := callUIAPI("cr_shares", map[string]any{"limit": 15})
+	if err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể tải link chia sẻ", err.Error()), ephemeral, deferred)
+		return
+	}
+	shares := uiSlice(out, "shares")
+	var lines []string
+	for _, raw := range shares {
+		m, _ := raw.(map[string]any)
+		name := uiStr(m, "source_name")
+		if name == "" {
+			name = "(Link chia sẻ)"
+		}
+		u := uiStr(m, "url")
+		priv := ""
+		if uiBool(m, "is_private") {
+			priv = " 🔒"
+		}
+		lines = append(lines, fmt.Sprintf("• **%s**%s — %s", uiOneLine(name, 70), priv, u))
+	}
+	desc := "Chưa có liên kết chia sẻ nào."
+	if len(lines) > 0 {
+		desc = strings.Join(lines, "\n")
+	}
+	embed := uiEmbed("🔗 Liên kết chia sẻ Cloudreve", desc, uiColorSky, nil, fmt.Sprintf("%d liên kết đang hoạt động", len(shares)))
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred, uiActionRow(
+		uiButton("ui:modal:cr-share", "Tạo link chia sẻ", discordgo.PrimaryButton),
+		uiButton("ui:cr:list", "Quay lại thư mục", discordgo.SecondaryButton),
+		uiLinkButton("Mở Web Cloudreve", cloudreveWebURL),
+	))
+}
+
+func (c *DiscordChannel) runCloudreveDeleteConfirm(s *discordgo.Session, ic *discordgo.InteractionCreate, token string) {
+	entry, ok := c.ensureUIStore().getDraft(token)
+	if !ok {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Phiên đã hết hạn", "Vui lòng thực hiện lại."), true, false)
+		return
+	}
+	deferred := c.deferComponentUpdate(s, ic)
+	p := uiStr(entry.Data, "path")
+	if _, err := callUIAPI("cr_delete", map[string]any{"path": p, "skip_soft_delete": false}); err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Xóa tệp thất bại", err.Error()), true, deferred)
+		return
+	}
+	c.sendInteractionCard(s, ic, uiSuccessEmbed("Đã chuyển vào Thùng rác", fmt.Sprintf("Đã xóa mềm **`%s`** trên Cloudreve.", p), "Có thể khôi phục bằng nút bên dưới"), true, deferred, uiActionRow(
+		uiButton("ui:cr:restore:"+token, "Khôi phục ngay", discordgo.SuccessButton),
+		uiButton("ui:cr:list", "Xem thư mục", discordgo.SecondaryButton),
+	))
+}
+
+func (c *DiscordChannel) runCloudreveRestore(s *discordgo.Session, ic *discordgo.InteractionCreate, token string) {
+	entry, ok := c.ensureUIStore().getDraft(token)
+	if !ok {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Phiên đã hết hạn", "Vui lòng thực hiện lại."), true, false)
+		return
+	}
+	deferred := c.deferComponentUpdate(s, ic)
+	p := uiStr(entry.Data, "path")
+	if _, err := callUIAPI("cr_restore", map[string]any{"path": p}); err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Khôi phục thất bại", err.Error()), true, deferred)
+		return
+	}
+	c.sendInteractionCard(s, ic, uiSuccessEmbed("Đã khôi phục", fmt.Sprintf("Tệp **`%s`** đã được khôi phục từ Thùng rác Cloudreve.", p), "Hoàn tất"), true, deferred, uiActionRow(
+		uiButton("ui:cr:list", "Xem thư mục", discordgo.SecondaryButton),
+	))
+}
+
+// stageDiscordAttachmentsForCloudreve downloads attachments in #kho-tai-lieu to a bounded temp staging dir
+// and posts a confirmation + folder picker embed (TTL 15 min) instead of auto-uploading immediately.
+func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.MessageCreate) {
+	crChan := strings.TrimSpace(os.Getenv("DISCORD_CLOUDREVE_CHANNEL_ID"))
+	if crChan == "" || m.ChannelID != crChan || len(m.Attachments) == 0 || c.session == nil {
+		return
+	}
+	stageDir := filepath.Join(os.TempDir(), "fxz-staging")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		logger.WarnCF("discord", "Cannot create cloudreve staging dir", map[string]any{"error": err.Error()})
+		return
+	}
+	defaultDir := "/03-Discord-Uploads/" + time.Now().Format("2006-01")
+	for _, att := range m.Attachments {
+		if int64(att.Size) > cloudreveStageMaxSize {
+			_, _ = c.session.ChannelMessageSendEmbed(m.ChannelID, uiErrorEmbed(
+				"Tệp vượt giới hạn tải qua Discord",
+				fmt.Sprintf("`%s` (%s) lớn hơn giới hạn 50 MB. Hãy tải trực tiếp qua Tailscale HTTPS: %s", att.Filename, formatBytesHuman(int64(att.Size)), cloudreveTailscaleURL),
+			))
+			continue
+		}
+		safeName := sanitizeStagingFilename(att.Filename)
+		tmpFile, err := os.CreateTemp(stageDir, "cr-*-"+safeName)
+		if err != nil {
+			continue
+		}
+		tmpPath := tmpFile.Name()
+		if err := downloadURLToFile(att.URL, tmpFile, cloudreveStageMaxSize); err != nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+			logger.WarnCF("discord", "Failed staging attachment for Cloudreve", map[string]any{"file": att.Filename, "error": err.Error()})
+			continue
+		}
+		_ = tmpFile.Close()
+
+		// Ensure abandoned staging files are removed after TTL.
+		time.AfterFunc(cloudreveStageTTL+1*time.Minute, func() {
+			_ = os.Remove(tmpPath)
+		})
+
+		tok := c.ensureUIStore().putDraft("cr-upload", map[string]any{
+			"local_path": tmpPath,
+			"name":       att.Filename,
+			"size":       att.Size,
+			"dst":        defaultDir,
+		})
+		embed, rows := buildCloudreveUploadConfirmCard(tok, att.Filename, int64(att.Size), defaultDir)
+		if _, err := c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: rows,
+			Reference:  m.Reference(),
+		}); err != nil {
+			logger.WarnCF("discord", "Failed sending cloudreve confirm card", map[string]any{"error": err.Error()})
+		}
+	}
+}
+
+func buildCloudreveUploadConfirmCard(token, filename string, size int64, selectedDir string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+	opts := cloudrevePresetFolders()
+	for i := range opts {
+		opts[i].Default = (opts[i].Value == selectedDir)
+	}
+	embed := uiEmbed(
+		"☁️ Xác nhận lưu tệp vào Cloudreve",
+		fmt.Sprintf(
+			"• **Tệp:** `%s` (%s)\n• **Thư mục đích:** `%s`\n\nChọn thư mục từ menu bên dưới (hoặc nhập đường dẫn tùy chỉnh) rồi bấm **Lưu vào Cloudreve**.",
+			uiOneLine(filename, 90), formatBytesHuman(size), selectedDir,
+		),
+		uiColorSky,
+		nil,
+		"File tạm sẽ tự xóa sau 15 phút nếu không xác nhận",
+	)
+	rows := []discordgo.MessageComponent{
+		uiSelectMenuRow("ui:cr:up_pick:"+token, "Chọn thư mục lưu...", opts),
+		uiActionRow(
+			uiButton("ui:cr:up_save:"+token, "Lưu vào Cloudreve", discordgo.SuccessButton),
+			uiButton("ui:modal:cr-up-custom:"+token, "Thư mục khác", discordgo.SecondaryButton),
+			uiButton("ui:cr:up_cancel:"+token, "Bỏ qua", discordgo.DangerButton),
+		),
+	}
+	return embed, rows
+}
+
+func (c *DiscordChannel) updateCloudreveUploadDraftDir(s *discordgo.Session, ic *discordgo.InteractionCreate, token, dir string) {
+	entry, ok := c.ensureUIStore().getDraft(token)
+	if !ok {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Phiên đã hết hạn", "Hãy gửi lại tệp vào kênh."), true, false)
+		return
+	}
+	entry.Data["dst"] = dir
+	c.ensureUIStore().putDraftWithToken(token, "cr-upload", entry.Data)
+	deferred := c.deferComponentUpdate(s, ic)
+	embed, rows := buildCloudreveUploadConfirmCard(token, uiStr(entry.Data, "name"), int64(uiInt(entry.Data, "size")), dir)
+	c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
+}
+
+func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *discordgo.InteractionCreate, token, overrideDir string) {
+	entry, ok := c.ensureUIStore().getDraft(token)
+	if !ok {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Phiên tải lên đã hết hạn", "File tạm đã được dọn sau 15 phút. Hãy gửi lại tệp."), true, false)
+		return
+	}
+	deferred := c.deferComponentUpdate(s, ic)
+	localPath := uiStr(entry.Data, "local_path")
+	fileName := uiStr(entry.Data, "name")
+	dst := uiStr(entry.Data, "dst")
+	if strings.TrimSpace(overrideDir) != "" {
+		dst = strings.TrimSpace(overrideDir)
+	}
+	defer func() { _ = os.Remove(localPath) }()
+
+	out, err := callUIAPI("cr_upload_local", map[string]any{
+		"local_path": localPath,
+		"dst":        dst,
+		"name":       fileName,
+	})
+	if err != nil {
+		c.sendInteractionCard(s, ic, uiErrorEmbed("Tải lên Cloudreve thất bại", err.Error()), false, deferred)
+		return
+	}
+	webURL := uiStr(out, "web_url")
+	if webURL == "" {
+		webURL = cloudreveWebURL
+	}
+	tsURL := uiStr(out, "tailscale_url")
+	if tsURL == "" {
+		tsURL = cloudreveTailscaleURL
+	}
+	fullPath := dst + "/" + fileName
+	if dst == "/" {
+		fullPath = "/" + fileName
+	}
+	dirTok := c.ensureUIStore().putDraft("cr-dir", map[string]any{"path": dst})
+	fileTok := c.ensureUIStore().putDraft("cr-file", map[string]any{"path": fullPath})
+	embed := uiSuccessEmbed(
+		"Đã lưu vào Cloudreve",
+		fmt.Sprintf("• **Tệp:** `%s`\n• **Đường dẫn:** `%s`\n• File tạm đã được dọn sạch.", uiOneLine(fileName, 90), fullPath),
+		"Sẵn sàng mở trên Web hoặc qua Tailscale",
+	)
+	c.sendInteractionCard(s, ic, embed, false, deferred,
+		uiActionRow(
+			uiButton("ui:cr:list:"+dirTok, "Mở thư mục", discordgo.PrimaryButton),
+			uiButton("ui:cr:del_ask:"+fileTok, "Xóa mềm", discordgo.DangerButton),
+			uiLinkButton("Mở Web", webURL),
+			uiLinkButton("Mở Tailscale", tsURL),
+		),
+	)
+}
+
+func (c *DiscordChannel) cancelCloudreveUploadDraft(s *discordgo.Session, ic *discordgo.InteractionCreate, token string) {
+	if entry, ok := c.ensureUIStore().getDraft(token); ok {
+		if lp := uiStr(entry.Data, "local_path"); lp != "" {
+			_ = os.Remove(lp)
+		}
+	}
+	deferred := c.deferComponentUpdate(s, ic)
+	c.sendInteractionCard(s, ic, uiEmbed("⏭️ Đã bỏ qua tải lên", "Tệp tạm đã được xóa khỏi máy chủ, không lưu vào Cloudreve.", 0x64748B, nil, "Hoàn tất"), false, deferred)
+}
+
+func sanitizeStagingFilename(name string) string {
+	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	base = strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' {
+			return '_'
+		}
+		return r
+	}, base)
+	if base == "" || base == "." || base == ".." {
+		return "file.bin"
+	}
+	return base
+}
+
+func downloadURLToFile(rawURL string, dst *os.File, maxBytes int64) error {
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if n > maxBytes {
+		return fmt.Errorf("tệp vượt giới hạn %d bytes", maxBytes)
+	}
+	return nil
+}
