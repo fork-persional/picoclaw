@@ -985,7 +985,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	if len(m.Attachments) > 0 && m.ChannelID == strings.TrimSpace(os.Getenv("DISCORD_CLOUDREVE_CHANNEL_ID")) {
 		go c.stageDiscordAttachmentsForCloudreve(m)
-		if strings.TrimSpace(m.Content) == "" {
+		if strings.TrimSpace(m.Content) == "" || isCloudreveSaveIntent(m.Content) {
 			return
 		}
 	}

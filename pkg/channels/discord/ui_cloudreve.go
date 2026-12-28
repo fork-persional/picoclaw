@@ -14,15 +14,84 @@ import (
 )
 
 const (
-	cloudreveWebURL       = "https://cloudreve.stephen.id.vn"
-	cloudreveTailscaleURL = "https://homeserver310306.tail0c1b53.ts.net"
-	cloudreveStageTTL     = 15 * time.Minute
-	cloudreveStageMaxSize = int64(50 * 1024 * 1024)
+	cloudreveWebURL          = "https://cloudreve.stephen.id.vn"
+	cloudreveTailscaleURL    = "https://homeserver310306.tail0c1b53.ts.net"
+	cloudreveDefaultLoginURL = "http://100.123.94.61:8091/link/cloudreve/start"
+	cloudreveStageTTL        = 15 * time.Minute
+	cloudreveStageMaxSize    = int64(50 * 1024 * 1024)
 )
+
+func cloudreveLoginURLFromStatus(out map[string]any) string {
+	if out != nil {
+		if u := strings.TrimSpace(uiStr(out, "login_url")); u != "" {
+			return u
+		}
+	}
+	if envURL := strings.TrimRight(strings.TrimSpace(os.Getenv("LINK_PORTAL_PUBLIC_URL")), "/"); envURL != "" {
+		return envURL + "/link/cloudreve/start"
+	}
+	return cloudreveDefaultLoginURL
+}
+
+func isCloudreveAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	l := strings.ToLower(err.Error())
+	return strings.Contains(l, "chưa kết nối cloudreve") ||
+		strings.Contains(l, "token cloudreve") ||
+		strings.Contains(l, "unauthorized") ||
+		strings.Contains(l, "http 401")
+}
+
+// isCloudreveSaveIntent returns true when the message attached to a file in #kho-tai-lieu
+// clearly instructs saving/uploading rather than asking the AI to inspect, OCR, or summarize it.
+func isCloudreveSaveIntent(text string) bool {
+	l := strings.ToLower(strings.TrimSpace(text))
+	if l == "" {
+		return true
+	}
+	for _, ask := range []string{"?", "đọc", "doc ", "ocr", "tóm tắt", "tom tat", "giải thích", "giai thich", "là gì", "la gi", "kiểm tra", "kiem tra", "phân tích", "phan tich", "so sánh", "so sanh", "dịch", "dich "} {
+		if strings.Contains(l, ask) {
+			return false
+		}
+	}
+	for _, kw := range []string{"lưu", "luu", "save", "upload", "tải lên", "tai len", "cất vào", "cat vao", "bỏ vào kho", "bo vao kho", "đưa vào kho", "dua vao kho"} {
+		if strings.Contains(l, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseCloudreveTargetDirHint extracts an optional destination path hint from caption text.
+// Defaults to "/" (root) so explicit save actions finish in 1 tap.
+func parseCloudreveTargetDirHint(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "/"
+	}
+	l := strings.ToLower(trimmed)
+	for _, kw := range []string{"root", "thư mục gốc", "thu muc goc", "gốc", "tự động lưu", "tu dong luu"} {
+		if strings.Contains(l, kw) {
+			return "/"
+		}
+	}
+	for _, tok := range strings.Fields(trimmed) {
+		if strings.HasPrefix(tok, "/") && len(tok) > 1 && !strings.Contains(tok, "..") {
+			clean := filepath.ToSlash(filepath.Clean(tok))
+			if strings.HasPrefix(clean, "/") {
+				return clean
+			}
+		}
+	}
+	return "/"
+}
 
 func cloudrevePresetFolders() []discordgo.SelectMenuOption {
 	monthDir := "/03-Discord-Uploads/" + time.Now().Format("2006-01")
 	return []discordgo.SelectMenuOption{
+		{Label: "🏠 Thư mục gốc (/)", Value: "/", Description: "Lưu thẳng ở ngoài cùng Cloudreve"},
 		{Label: "📥 Hộp thư đến (/00-Inbox)", Value: "/00-Inbox", Description: "Tạm lưu để phân loại sau"},
 		{Label: "📚 Học tập (/01-Tai-Lieu/Hoc-Tap)", Value: "/01-Tai-Lieu/Hoc-Tap", Description: "Giáo trình, slide, bài tập"},
 		{Label: "💼 Công việc (/01-Tai-Lieu/Cong-Viec)", Value: "/01-Tai-Lieu/Cong-Viec", Description: "Tài liệu, báo cáo, hợp đồng"},
@@ -53,6 +122,8 @@ func (c *DiscordChannel) handleCloudreveComponent(s *discordgo.Session, ic *disc
 		return
 	}
 	switch parts[0] {
+	case "connect":
+		c.showCloudreveConnectCard(s, ic, true, true)
 	case "status":
 		c.showCloudreveStatusCard(s, ic, true, false)
 	case "list":
@@ -114,12 +185,50 @@ func (c *DiscordChannel) handleCloudreveComponent(s *discordgo.Session, ic *disc
 			return
 		}
 		c.confirmCloudreveUploadDraft(s, ic, parts[1], "")
+	case "up_save_root":
+		if len(parts) < 2 {
+			return
+		}
+		c.confirmCloudreveUploadDraft(s, ic, parts[1], "/")
 	case "up_cancel":
 		if len(parts) < 2 {
 			return
 		}
 		c.cancelCloudreveUploadDraft(s, ic, parts[1])
 	}
+}
+
+func (c *DiscordChannel) showCloudreveConnectCard(s *discordgo.Session, ic *discordgo.InteractionCreate, fromComponent, ephemeral bool) {
+	var deferred bool
+	if fromComponent {
+		deferred = c.deferComponentUpdate(s, ic)
+	} else {
+		deferred = c.deferInteractionResponse(s, ic, ephemeral)
+	}
+	out, _ := callUIAPI("cr_status", nil)
+	loginURL := cloudreveLoginURLFromStatus(out)
+	oauthOK := uiBool(out, "oauth_configured")
+	connected := uiBool(out, "connected")
+
+	desc := "Bấm nút **Đăng nhập Cloudreve** bên dưới để mở trực tiếp trang đăng nhập trên trình duyệt.\n\n" +
+		"• Đăng nhập xong hệ thống **tự động lưu token mã hóa** vào Vault và **gửi xác nhận về Discord** — không cần copy/dán token.\n" +
+		"• Nếu đang có tệp chờ lưu ở kênh `#kho-tai-lieu`, đăng nhập xong chỉ cần quay lại bấm **Lưu ngay (/)**."
+	if connected {
+		if acc, ok := out["account"].(map[string]any); ok && uiStr(acc, "email") != "" {
+			desc = fmt.Sprintf("✅ Hiện đã kết nối tài khoản **`%s`**.\n\n%s", uiStr(acc, "email"), desc)
+		}
+	}
+	if !oauthOK {
+		desc = "Chưa bật OAuth client tự động trên server — bấm nút bên dưới để mở cổng liên kết Tailscale hoặc dán token thủ công."
+	}
+	embed := uiEmbed("🔐 Đăng nhập Cloudreve", desc, uiColorSky, nil, "Kết nối an toàn qua mạng Tailscale riêng")
+	c.sendInteractionCard(s, ic, embed, ephemeral, deferred,
+		uiActionRow(
+			uiLinkButton("Đăng nhập Cloudreve", loginURL),
+			uiButton("ui:modal:cr-connect", "Dán token thủ công", discordgo.SecondaryButton),
+			uiButton("ui:cr:status", "Kiểm tra trạng thái", discordgo.SecondaryButton),
+		),
+	)
 }
 
 func (c *DiscordChannel) showCloudreveStatusCard(s *discordgo.Session, ic *discordgo.InteractionCreate, fromComponent, ephemeral bool) {
@@ -133,11 +242,13 @@ func (c *DiscordChannel) showCloudreveStatusCard(s *discordgo.Session, ic *disco
 	if err != nil {
 		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể kết nối Cloudreve", err.Error()), ephemeral, deferred,
 			uiActionRow(
-				uiButton("ui:modal:cr-connect", "Kết nối Cloudreve", discordgo.PrimaryButton),
+				uiLinkButton("Đăng nhập Cloudreve", cloudreveLoginURLFromStatus(nil)),
+				uiButton("ui:modal:cr-connect", "Dán token thủ công", discordgo.SecondaryButton),
 				uiLinkButton("Mở Web Cloudreve", cloudreveWebURL),
 			))
 		return
 	}
+	loginURL := cloudreveLoginURLFromStatus(out)
 	webURL := uiStr(out, "web_url")
 	if webURL == "" {
 		webURL = cloudreveWebURL
@@ -185,17 +296,28 @@ func (c *DiscordChannel) showCloudreveStatusCard(s *discordgo.Session, ic *disco
 		nil,
 		"Vùng lưu trữ cô lập 30 GB · cảnh báo ở 80% / 90%",
 	)
+	primaryRow := []discordgo.MessageComponent{
+		uiButton("ui:cr:list", "Xem thư mục gốc", discordgo.PrimaryButton),
+		uiButton("ui:modal:cr-search", "Tìm tệp", discordgo.SecondaryButton),
+		uiButton("ui:cr:shares", "Link chia sẻ", discordgo.SecondaryButton),
+	}
+	if !connected {
+		primaryRow = []discordgo.MessageComponent{
+			uiLinkButton("Đăng nhập Cloudreve", loginURL),
+			uiButton("ui:modal:cr-connect", "Dán token thủ công", discordgo.SecondaryButton),
+			uiButton("ui:cr:status", "Làm mới", discordgo.SecondaryButton),
+		}
+	}
+	linkRow := []discordgo.MessageComponent{
+		uiLinkButton("Mở Web Cloudreve", webURL),
+		uiLinkButton("Mở qua Tailscale", tsURL),
+	}
+	if connected {
+		linkRow = append(linkRow, uiLinkButton("Đăng nhập lại", loginURL))
+	}
 	c.sendInteractionCard(s, ic, embed, ephemeral, deferred,
-		uiActionRow(
-			uiButton("ui:cr:list", "Xem thư mục gốc", discordgo.PrimaryButton),
-			uiButton("ui:modal:cr-search", "Tìm tệp", discordgo.SecondaryButton),
-			uiButton("ui:cr:shares", "Link chia sẻ", discordgo.SecondaryButton),
-			uiButton("ui:modal:cr-connect", "Kết nối / Đổi token", discordgo.SecondaryButton),
-		),
-		uiActionRow(
-			uiLinkButton("Mở Web Cloudreve", webURL),
-			uiLinkButton("Mở qua Tailscale", tsURL),
-		),
+		uiActionRow(primaryRow...),
+		uiActionRow(linkRow...),
 	)
 }
 
@@ -211,9 +333,14 @@ func (c *DiscordChannel) showCloudreveListCard(s *discordgo.Session, ic *discord
 	}
 	out, err := callUIAPI("cr_list", map[string]any{"path": dirPath, "limit": 20})
 	if err != nil {
+		loginURL := cloudreveLoginURLFromStatus(nil)
+		if st, serr := callUIAPI("cr_status", nil); serr == nil {
+			loginURL = cloudreveLoginURLFromStatus(st)
+		}
 		c.sendInteractionCard(s, ic, uiErrorEmbed("Không thể mở thư mục Cloudreve", err.Error()), ephemeral, deferred,
 			uiActionRow(
-				uiButton("ui:modal:cr-connect", "Kết nối Cloudreve", discordgo.PrimaryButton),
+				uiLinkButton("Đăng nhập Cloudreve", loginURL),
+				uiButton("ui:modal:cr-connect", "Dán token thủ công", discordgo.SecondaryButton),
 				uiButton("ui:cr:status", "Trạng thái", discordgo.SecondaryButton),
 			))
 		return
@@ -425,7 +552,13 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 		logger.WarnCF("discord", "Cannot create cloudreve staging dir", map[string]any{"error": err.Error()})
 		return
 	}
-	defaultDir := "/03-Discord-Uploads/" + time.Now().Format("2006-01")
+	connected := false
+	loginURL := cloudreveLoginURLFromStatus(nil)
+	if st, err := callUIAPI("cr_status", nil); err == nil {
+		connected = uiBool(st, "connected")
+		loginURL = cloudreveLoginURLFromStatus(st)
+	}
+	defaultDir := parseCloudreveTargetDirHint(m.Content)
 	for _, att := range m.Attachments {
 		if int64(att.Size) > cloudreveStageMaxSize {
 			_, _ = c.session.ChannelMessageSendEmbed(m.ChannelID, uiErrorEmbed(
@@ -458,8 +591,10 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 			"name":       att.Filename,
 			"size":       att.Size,
 			"dst":        defaultDir,
+			"connected":  connected,
+			"login_url":  loginURL,
 		})
-		embed, rows := buildCloudreveUploadConfirmCard(tok, att.Filename, int64(att.Size), defaultDir)
+		embed, rows := buildCloudreveUploadConfirmCard(tok, att.Filename, int64(att.Size), defaultDir, connected, loginURL)
 		if _, err := c.session.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
 			Embeds:     []*discordgo.MessageEmbed{embed},
 			Components: rows,
@@ -470,28 +605,68 @@ func (c *DiscordChannel) stageDiscordAttachmentsForCloudreve(m *discordgo.Messag
 	}
 }
 
-func buildCloudreveUploadConfirmCard(token, filename string, size int64, selectedDir string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+func buildCloudreveUploadConfirmCard(token, filename string, size int64, selectedDir string, connected bool, loginURL string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+	if strings.TrimSpace(selectedDir) == "" {
+		selectedDir = "/"
+	}
+	if strings.TrimSpace(loginURL) == "" {
+		loginURL = cloudreveDefaultLoginURL
+	}
 	opts := cloudrevePresetFolders()
 	for i := range opts {
 		opts[i].Default = (opts[i].Value == selectedDir)
 	}
+	saveLabel := "Lưu vào Cloudreve"
+	if selectedDir == "/" {
+		saveLabel = "Lưu ngay (/)"
+	}
+
+	if !connected {
+		embed := uiEmbed(
+			"🔐 Cần đăng nhập Cloudreve trước khi lưu",
+			fmt.Sprintf(
+				"• **Tệp đang chờ:** `%s` (%s)\n• **Đích lưu mặc định:** `%s`\n\nBấm **Đăng nhập Cloudreve** bên dưới để mở trang đăng nhập (tự quay lại Discord, không cần dán token). Xong rồi quay lại bấm **%s**.",
+				uiOneLine(filename, 90), formatBytesHuman(size), selectedDir, saveLabel,
+			),
+			uiColorWarn,
+			nil,
+			"File tạm được giữ 15 phút để bạn đăng nhập xong lưu ngay",
+		)
+		rows := []discordgo.MessageComponent{
+			uiSelectMenuRow("ui:cr:up_pick:"+token, "Đổi thư mục lưu...", opts),
+			uiActionRow(
+				uiLinkButton("Đăng nhập Cloudreve", loginURL),
+				uiButton("ui:cr:up_save:"+token, saveLabel, discordgo.SuccessButton),
+				uiButton("ui:modal:cr-up-custom:"+token, "Thư mục khác", discordgo.SecondaryButton),
+				uiButton("ui:cr:up_cancel:"+token, "Bỏ qua", discordgo.DangerButton),
+			),
+		}
+		return embed, rows
+	}
+
 	embed := uiEmbed(
-		"☁️ Xác nhận lưu tệp vào Cloudreve",
+		"☁️ Lưu tệp vào Cloudreve",
 		fmt.Sprintf(
-			"• **Tệp:** `%s` (%s)\n• **Thư mục đích:** `%s`\n\nChọn thư mục từ menu bên dưới (hoặc nhập đường dẫn tùy chỉnh) rồi bấm **Lưu vào Cloudreve**.",
-			uiOneLine(filename, 90), formatBytesHuman(size), selectedDir,
+			"• **Tệp:** `%s` (%s)\n• **Thư mục đích:** `%s`\n\nBấm **%s** để lưu luôn hoặc chọn thư mục khác từ menu bên dưới.",
+			uiOneLine(filename, 90), formatBytesHuman(size), selectedDir, saveLabel,
 		),
 		uiColorSky,
 		nil,
 		"File tạm sẽ tự xóa sau 15 phút nếu không xác nhận",
 	)
+	btnRow := []discordgo.MessageComponent{
+		uiButton("ui:cr:up_save:"+token, saveLabel, discordgo.SuccessButton),
+	}
+	if selectedDir != "/" {
+		btnRow = append(btnRow, uiButton("ui:cr:up_save_root:"+token, "Lưu ở root (/)", discordgo.PrimaryButton))
+	}
+	btnRow = append(btnRow,
+		uiButton("ui:modal:cr-up-custom:"+token, "Thư mục khác", discordgo.SecondaryButton),
+		uiButton("ui:cr:up_cancel:"+token, "Bỏ qua", discordgo.DangerButton),
+	)
 	rows := []discordgo.MessageComponent{
 		uiSelectMenuRow("ui:cr:up_pick:"+token, "Chọn thư mục lưu...", opts),
-		uiActionRow(
-			uiButton("ui:cr:up_save:"+token, "Lưu vào Cloudreve", discordgo.SuccessButton),
-			uiButton("ui:modal:cr-up-custom:"+token, "Thư mục khác", discordgo.SecondaryButton),
-			uiButton("ui:cr:up_cancel:"+token, "Bỏ qua", discordgo.DangerButton),
-		),
+		uiActionRow(btnRow...),
 	}
 	return embed, rows
 }
@@ -503,9 +678,19 @@ func (c *DiscordChannel) updateCloudreveUploadDraftDir(s *discordgo.Session, ic 
 		return
 	}
 	entry.Data["dst"] = dir
+	connected := uiBool(entry.Data, "connected")
+	loginURL := uiStr(entry.Data, "login_url")
+	if !connected {
+		if st, err := callUIAPI("cr_status", nil); err == nil {
+			connected = uiBool(st, "connected")
+			loginURL = cloudreveLoginURLFromStatus(st)
+			entry.Data["connected"] = connected
+			entry.Data["login_url"] = loginURL
+		}
+	}
 	c.ensureUIStore().putDraftWithToken(token, "cr-upload", entry.Data)
 	deferred := c.deferComponentUpdate(s, ic)
-	embed, rows := buildCloudreveUploadConfirmCard(token, uiStr(entry.Data, "name"), int64(uiInt(entry.Data, "size")), dir)
+	embed, rows := buildCloudreveUploadConfirmCard(token, uiStr(entry.Data, "name"), int64(uiInt(entry.Data, "size")), dir, connected, loginURL)
 	c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
 }
 
@@ -522,7 +707,9 @@ func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *d
 	if strings.TrimSpace(overrideDir) != "" {
 		dst = strings.TrimSpace(overrideDir)
 	}
-	defer func() { _ = os.Remove(localPath) }()
+	if strings.TrimSpace(dst) == "" {
+		dst = "/"
+	}
 
 	out, err := callUIAPI("cr_upload_local", map[string]any{
 		"local_path": localPath,
@@ -530,9 +717,24 @@ func (c *DiscordChannel) confirmCloudreveUploadDraft(s *discordgo.Session, ic *d
 		"name":       fileName,
 	})
 	if err != nil {
+		if isCloudreveAuthError(err) {
+			loginURL := uiStr(entry.Data, "login_url")
+			if st, serr := callUIAPI("cr_status", nil); serr == nil {
+				loginURL = cloudreveLoginURLFromStatus(st)
+			}
+			entry.Data["dst"] = dst
+			entry.Data["connected"] = false
+			entry.Data["login_url"] = loginURL
+			c.ensureUIStore().putDraftWithToken(token, "cr-upload", entry.Data)
+			embed, rows := buildCloudreveUploadConfirmCard(token, fileName, int64(uiInt(entry.Data, "size")), dst, false, loginURL)
+			c.sendInteractionCard(s, ic, embed, false, deferred, rows...)
+			return
+		}
+		_ = os.Remove(localPath)
 		c.sendInteractionCard(s, ic, uiErrorEmbed("Tải lên Cloudreve thất bại", err.Error()), false, deferred)
 		return
 	}
+	_ = os.Remove(localPath)
 	webURL := uiStr(out, "web_url")
 	if webURL == "" {
 		webURL = cloudreveWebURL

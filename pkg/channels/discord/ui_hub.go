@@ -81,7 +81,7 @@ func hubCategories() []hubCategoryDef {
 			Extra: []discordgo.Button{
 				uiButton("ui:cr:shares", "Link chia sẻ", discordgo.SecondaryButton),
 				uiButton("ui:modal:cr-share", "Tạo link share", discordgo.SecondaryButton),
-				uiButton("ui:modal:cr-connect", "Kết nối Cloudreve", discordgo.SecondaryButton),
+				uiButton("ui:cr:connect", "Đăng nhập Cloudreve", discordgo.PrimaryButton),
 			},
 		},
 		{
