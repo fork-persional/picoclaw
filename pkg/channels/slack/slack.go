@@ -182,8 +182,12 @@ func (c *SlackChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]str
 	}
 	c.stopPlaceholderAnim(deliveryChatID)
 
+	blocks, fallback := buildSlackRichBlocks(msg.Content)
 	opts := []slack.MsgOption{
-		slack.MsgOptionText(msg.Content, false),
+		slack.MsgOptionText(fallback, false),
+	}
+	if len(blocks) > 0 {
+		opts = append(opts, slack.MsgOptionBlocks(blocks...))
 	}
 
 	if msg.ReplyToMessageID != "" && threadTS == "" {
@@ -292,7 +296,12 @@ func (c *SlackChannel) updateText(ctx context.Context, channelID, ts, text strin
 	if c.api == nil {
 		return fmt.Errorf("slack client not initialized")
 	}
-	_, _, _, err := c.api.UpdateMessageContext(ctx, channelID, ts, slack.MsgOptionText(text, false))
+	blocks, fallback := buildSlackRichBlocks(text)
+	opts := []slack.MsgOption{slack.MsgOptionText(fallback, false)}
+	if len(blocks) > 0 {
+		opts = append(opts, slack.MsgOptionBlocks(blocks...))
+	}
+	_, _, _, err := c.api.UpdateMessageContext(ctx, channelID, ts, opts...)
 	return err
 }
 
@@ -518,9 +527,7 @@ func (c *SlackChannel) eventLoop() {
 			case socketmode.EventTypeSlashCommand:
 				c.handleSlashCommand(event)
 			case socketmode.EventTypeInteractive:
-				if event.Request != nil {
-					c.socketClient.Ack(*event.Request)
-				}
+				c.handleInteractiveEvent(event)
 			}
 		}
 	}
@@ -629,6 +636,10 @@ func (c *SlackChannel) handleMessageEvent(ev *slackevents.MessageEvent) {
 		return
 	}
 
+	if c.maybeHandleShortcut(channelID, threadTS, content) {
+		return
+	}
+
 	peerKind := "channel"
 	if strings.HasPrefix(channelID, "D") {
 		peerKind = "direct"
@@ -711,6 +722,10 @@ func (c *SlackChannel) handleAppMention(ev *slackevents.AppMentionEvent) {
 		return
 	}
 
+	if c.maybeHandleShortcut(channelID, threadTS, content) {
+		return
+	}
+
 	mentionPeerKind := "channel"
 	if strings.HasPrefix(channelID, "D") {
 		mentionPeerKind = "direct"
@@ -773,7 +788,13 @@ func (c *SlackChannel) handleSlashCommand(event socketmode.Event) {
 	content := cmd.Text
 
 	if strings.TrimSpace(content) == "" {
-		content = "help"
+		content = cmd.Command
+	}
+	if strings.TrimSpace(content) == "" {
+		content = "/fxz"
+	}
+	if c.maybeHandleShortcut(channelID, "", content) {
+		return
 	}
 
 	metadata := map[string]string{

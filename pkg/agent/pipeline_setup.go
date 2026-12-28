@@ -49,6 +49,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	} else {
 		effectiveUserMsg = enrichUserMessageForIntent(ts.chatID, ts.userMessage)
 	}
+	prePromoteTurnTools(ts)
 	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, effectiveUserMsg, ts.media, cfg)
 	initialPromptReq.ActiveSkills = append([]string(nil), contextualSkills...)
 	messages := ts.agent.ContextBuilder.BuildMessagesFromPrompt(initialPromptReq)
@@ -58,8 +59,6 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	}
 
 	messages = resolveMediaRefs(messages, p.MediaStore, maxMediaSize, currentTurnStart)
-
-	prePromoteTurnTools(ts)
 
 	if !ts.opts.NoHistory {
 		toolDefs := filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile)
@@ -418,6 +417,22 @@ func prePromoteTurnTools(ts *turnState) {
 	chName := ""
 	if !isNaturalChat {
 		chName = discordPolicyChannelName(ts.chatID)
+	}
+
+	// Fast-path internal workflow routing: preload ONLY the minimal exact tools
+	// and skip generic BM25 calls for repetitive queries (cuts 4-min turns down to ~2-3s).
+	if wf := resolveWorkflowRoute(chName, ts.userMessage); wf != nil {
+		ts.agent.Tools.PromoteByPrefixes(wf.ToolPrefixes, wf.MaxPromote, ttl)
+		if wf.DirectiveHint != "" {
+			if ts.opts.Dispatch.DiscordHandoff != "" {
+				ts.opts.Dispatch.DiscordHandoff = wf.DirectiveHint + "\n\n" + ts.opts.Dispatch.DiscordHandoff
+			} else {
+				ts.opts.Dispatch.DiscordHandoff = wf.DirectiveHint
+			}
+		}
+		if wf.SkipBM25 {
+			return
+		}
 	}
 
 	// Use server-agnostic tool-name substrings so pre-promotion works identically
