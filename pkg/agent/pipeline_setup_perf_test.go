@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
@@ -311,5 +312,41 @@ func TestMemoFolderAndEditToolPromotionAndGuardrails(t *testing.T) {
 		if !strings.Contains(got, "TUYỆT ĐỐI KHÔNG gắn tags để giả làm thư mục") {
 			t.Fatalf("expected folder != tag guardrail in enriched prompt, got %q", got)
 		}
+	}
+}
+
+func TestPrePromoteScheduledWaveLinkSync(t *testing.T) {
+	const syncName = "mcp_fxz_yt_sync_now"
+	const otherName = "mcp_fxz_yt_list_watched"
+	for _, tc := range []struct {
+		name, sender, message string
+		disabled, want        bool
+	}{
+		{name: "WaveLink cron", sender: "cron", message: "Gọi yt_sync_now với scheduled=true", want: true},
+		{name: "other cron", sender: "cron", message: "Bản tin hằng ngày"},
+		{name: "noncron sender", sender: "owner", message: "Gọi yt_sync_now"},
+		{name: "domain disabled", sender: "cron", message: "Gọi yt_sync_now", disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := tools.NewToolRegistry()
+			reg.RegisterHidden(&setupDummyHiddenTool{name: syncName})
+			reg.RegisterHidden(&setupDummyHiddenTool{name: otherName})
+			reg.SetDomainDisabled(tools.DomainPersonalServices, tc.disabled)
+			ts := &turnState{
+				channel: "discord", sessionKey: "agent:cron-scheduled", userMessage: tc.message,
+				agent: &AgentInstance{Tools: reg},
+				opts:  processOptions{Dispatch: DispatchRequest{InboundContext: &bus.InboundContext{SenderID: tc.sender}}},
+			}
+			prePromoteTurnTools(ts)
+			if _, ok := reg.Get(syncName); ok != tc.want {
+				t.Fatalf("sync available = %v, want %v", ok, tc.want)
+			}
+			if _, ok := reg.Get(otherName); ok {
+				t.Fatal("unrelated tools must remain deferred")
+			}
+			if strings.Contains(ts.opts.Dispatch.DiscordHandoff, syncName) != tc.want {
+				t.Fatal("unexpected scheduled tool instruction")
+			}
+		})
 	}
 }

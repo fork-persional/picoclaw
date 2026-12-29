@@ -397,10 +397,31 @@ func discordPolicyChannelName(chatID string) string {
 	return normalizeDiscordChannelLabel(parsed.ProtectedChannels[id])
 }
 
+// The scheduled WaveLink job names its exact operation. Expose that operation
+// before the first model call, without opening generic discovery on cron turns.
+func prePromoteScheduledWaveLinkSync(ts *turnState) {
+	const name = "mcp_fxz_yt_sync_now"
+	if ts.channel != "discord" || ts.opts.Dispatch.SenderID() != "cron" ||
+		!strings.Contains(strings.ToLower(ts.userMessage), "yt_sync_now") {
+		return
+	}
+	ts.agent.Tools.PromoteTools([]string{name}, 25)
+	if _, ok := ts.agent.Tools.Get(name); !ok {
+		return
+	}
+	const directive = "Lịch WaveLink: gọi trực tiếp mcp_fxz_yt_sync_now đúng một lần với {\"scheduled\":true}."
+	ts.opts.Dispatch.DiscordHandoff = strings.TrimSpace(directive + "\n\n" + ts.opts.Dispatch.DiscordHandoff)
+}
+
 func prePromoteTurnTools(ts *turnState) {
-	if ts == nil || ts.agent == nil || ts.agent.Tools == nil ||
-		isSilentBackgroundTurn(ts) ||
-		strings.EqualFold(strings.TrimSpace(ts.sessionKey), "heartbeat") {
+	if ts == nil || ts.agent == nil || ts.agent.Tools == nil {
+		return
+	}
+	if isSilentBackgroundTurn(ts) {
+		prePromoteScheduledWaveLinkSync(ts)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(ts.sessionKey), "heartbeat") {
 		return
 	}
 	ttl := 25
